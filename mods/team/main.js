@@ -401,7 +401,7 @@ function statusOf(row) {
 const DRIFT_LABELS = { spec: "Spec", culture: "Culture", role: "Role", model: "Model", context: "Context", identity: "Identity", error: "Error" };
 const STATUS_WORDS = { working: "Working", needs: "Needs you", idle: "Idle", dead: "Not running", stopped: "Stopped", unknown: "Activity unknown" };
 
-// The rig binary as a person types it on that machine (rig, or a wrapper such as rig-work).
+// The rig binary as a person types it on that machine (rig, or a wrapper such as rig-team).
 const binName = (argv) => (argv[argv.length - 1] ?? "rig").split("/").pop() || "rig";
 
 // The drift or hint a handover fixes, as its --reason.

@@ -16,12 +16,13 @@ The mods run programs and read files outside their own folders. Read them first.
 - `rig`, to read the queue, slices, seats, specs and config.
 - `curl` (Team), for two GET requests to that machine's OpenRig daemon, at the address `rig config get` reports. They give each seat's delivered culture, role and `TEAM.md` paths and the rig's spec root, which no `rig` command prints.
 - `sh`, with the usual file tools and `git`, to find, hash, date and read files.
+- Missions, only if you set `person.key`: the program it names (normally `bin/rig-person`), which reads your token from the login keychain (`/usr/bin/security`) or a token file and calls your person key server.
 
 **They read** slice `PROGRESS.md` files, evidence files that queue rows point to, and the rig spec, culture and role files that OpenRig recorded.
 
 **They write** their own saved view state. Missions also copies evidence media into `data/missions/media` under Herdr's home: images it shows as thumbnails, and any attachment you open from another machine (up to 40 MB each). It doesn't clean that folder up. Opening a file uses macOS `open`.
 
-**Changes to OpenRig:** Team makes none. Missions makes one kind, and only if you set `person.identity` (see below): Answer creates a new queue row. It shows you the exact command and runs it when you press a second time.
+**Changes to OpenRig:** Team makes none. Missions makes one kind, and only if you set `person.key` or `person.identity` (see below): Answer records your answer to an ask, or creates a new queue row. It shows you the exact command and runs it when you press a second time.
 
 ## Install
 
@@ -36,6 +37,12 @@ herdr-app check ~/.config/herdr-app/mods/team
 ```
 
 Keep the folder names `missions` and `team`; the mods refer to themselves by those names.
+
+`herdr-app` is the app's own binary. If your shell can't find it, link it into a folder on your `PATH` (adjust the path if Herdr.app is in `~/Applications`):
+
+```sh
+ln -s /Applications/Herdr.app/Contents/MacOS/Herdr ~/.local/bin/herdr-app
+```
 
 Copying the folders doesn't add anything to your window. You choose where the panels go.
 
@@ -78,19 +85,43 @@ All settings are optional. They go in `props` next to `"mod"` in the block.
 ```json
 "content": { "mod": "missions", "props": {
   "rig": { "local": ["rig"], "my-server": ["/usr/local/bin/rig"] },
-  "person": { "name": "Alex", "identity": "alex@external", "tokens": ["alex"] }
+  "person": { "name": "Alex", "identity": "alex@external", "tokens": ["alex"],
+              "key": { "local": ["/path/to/herdr-rig-panels/bin/rig-person"] } }
 } }
 ```
 
 | Prop | Panel | What it does |
 |---|---|---|
 | `rig` | both | How to run `rig` on each machine, as a list of arguments. Keys are `local` or a Herdr machine name. The default is `["rig"]`. |
-| `person` | Missions | Who "you" are. `identity` is your queue address; Answer is off without it. `tokens` are words that name you in seat and gate names. Human seats and human gates count even without this prop. |
+| `person` | Missions | Who "you" are. `identity` is your queue address, used by the fallback answer. `key` says how to run `bin/rig-person` on each machine, as a list of arguments keyed like `rig`; with it, Answer records your answer directly. Answer is off on a machine with neither. `tokens` are words that name you in seat and gate names. Human seats and human gates count even without this prop. |
 | `specRoots` | Team | Folders that may hold a git copy of a rig's spec, such as `["~/src/my-specs/<rig>"]`. They're only used to date a file that matches a committed copy. They never choose which file is read. |
 
 ## What Answer does
 
-Answer in Missions is a fallback. The panel isn't an OpenRig seat, so `rig queue relay-answer` and `rig queue resolve` refuse it. Instead, Answer sends the waiting or asking seat a new task with your words, from your identity. **The original ask or gate stays open** until that seat records your words. To answer an ask directly, use OpenRig's Steering view or `rig tui`, or reply in its Slack thread if it posted one.
+With a person key for the machine, Missions first lists the asks waiting on you through it. If the ask is listed, Answer records your words as your answer, and the ask closes. If the ask changed, was already answered or closed, the panel says so and records nothing.
+
+Otherwise Answer is a fallback. The panel isn't an OpenRig seat, so `rig queue relay-answer` and `rig queue resolve` refuse it. Instead, Answer sends the waiting or asking seat a new task with your words, from your identity. **The original ask or gate stays open** until that seat records your words. To answer an ask directly without a key, use OpenRig's Steering view or `rig tui`, or reply in its Slack thread if it posted one.
+
+Either way, the panel shows your words and the exact command first, and runs it on a second press.
+
+## Answering through a person key
+
+A person key is an OpenRig MCP grant bound to you that can only read and answer the questions waiting on you. `bin/rig-person` is a small client for it (Python 3.9+, standard library only).
+
+1. Make the grant on the machine's OpenRig instance, for the rigs whose asks you answer:
+
+   ```sh
+   rig mcp token add my-person --seat <your front seat> --rig <rigs> --person <you> --allow question:read,answer
+   ```
+
+   It prints the token once. Store it straight away, without echoing it: in the macOS login keychain (`security add-generic-password -s openrig-person -a "$USER" -w` prompts for it), or in `~/.config/openrig/person-token` with mode 0600. `rig-person` refuses a token file other users can read.
+2. Serve the grant over HTTP on loopback. `rig-person` expects `http://127.0.0.1:7437/mcp`. It sends plain http only to a loopback address and never follows a redirect with the token. Any program on the machine can listen on that port, so start the server at login (a LaunchAgent, say) before anything else can take it.
+3. Check it: `bin/rig-person list` prints the asks waiting on you as JSON. It never prints the token.
+4. Add `person.key` to the Missions props, with the full path to `bin/rig-person` on each machine. Key it by the Herdr machine name, as with `rig`: the panel runs it on that machine through Herdr, so don't wrap it in `ssh` yourself.
+
+`RIG_PERSON_URL`, `RIG_PERSON_KEYCHAIN` and `RIG_PERSON_TOKEN_FILE` (or `--url`, `--keychain`, `--token-file`) change the address, keychain service and token file. `rig-person answer` exits 0 when the answer stands (including one the server already had), 2 when the server refused it, and 1 when it couldn't reach the server.
+
+Answers made this way are recorded as yours. Only send words you typed yourself. Your answer is passed as an argument, so other users on that machine can see it in `ps` while it runs.
 
 ## Limits
 
@@ -108,7 +139,7 @@ python3 kit/kit.py --check  # fail if a copy differs
 
 ## Remove
 
-Delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
+Delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
 
 ## License
 

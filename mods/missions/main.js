@@ -22,18 +22,22 @@ import { Buffer } from "buffer";
 // (for waiting.blocker, evidenceRef and humanQuestions). OpenRig keeps
 // missions per machine, so a slice's rows are the open rows tagged
 // slice:<name>. Parked means PROGRESS.md unchanged for 7+ days (one `find`
-// per machine every few minutes) or no open work. Answer is a labelled
-// fallback: this panel isn't a seat, so `rig queue relay-answer` and `resolve`
-// refuse it. It shows the exact `rig queue create` that sends the owning seat a
-// new task with your words, says the ask or gate stays open until that seat
-// records them, and runs it on a second press.
+// per machine every few minutes) or no open work. Answer goes through your
+// person key when that machine has one (person.key): the person-bound MCP
+// grant OpenRig offers for answering as a person, so the ask is recorded as
+// your answer and closes. Elsewhere it's a labelled fallback: this panel isn't
+// a seat, so `rig queue relay-answer` and `resolve` refuse it, and it sends the
+// owning seat a new task with your words instead. Either way it shows the exact
+// command first and runs it on a second press.
 //
 // Props, all optional:
 //   rig: {<machine, or "local">: argv}   how to run rig on each machine; default ["rig"]
-//   person: {name?, identity?, tokens?}  who "you" is. identity is the queue address
-//     answers are sent from, name@rig (alex@external); without it Answer is off. tokens are
+//   person: {name?, identity?, tokens?, key?}  who "you" is. identity is the queue address
+//     fallback answers are sent from, name@rig (alex@external). tokens are
 //     words that name you in seats and gate names ("alex": alex@anywhere,
 //     gate:alex-review). name signs answers; default identity's part before @.
+//     key: {<machine, or "local">: argv} runs bin/rig-person there (list, answer).
+//     Without identity or a key for the machine, Answer is off.
 
 const STAGES = {
   next: ["planned", "placeholder", "proposed", "draft"],
@@ -93,7 +97,7 @@ function personMatch(person) {
   return matchers.get(key);
 }
 const forPerson = (on, person) => { const m = personMatch(person); return m.seat(on) || m.gate(on); };
-const NO_ANSWER = "Answer is off: set person.identity in this panel's layout props";
+const NO_ANSWER = "Answer is off: set person.key or person.identity in this panel's layout props";
 // A hold you placed: the gate's name or the row's words wait on your go
 // (external:alex-resume, "paused by Alex", "on ice until Alex says resume").
 const HOLD_GATE = /(^|[-_.])(resume|go|paused?|hold|held|later|ice)([-_.]|$)/i;
@@ -191,7 +195,7 @@ const noisy = (line) => line.replace(/\bqitem [\w-]+( [0-9a-f]{8})?\b/g, "").rep
 
 // A current-state paragraph as a dated list: a leading "LATEST <date> <time>Z —"
 // (or Update/Refreshed) becomes the date, a label after it ("bookkeeping:",
-// "(design-lead@site text):") becomes who, each sentence a line. The
+// "(design-lead@web text):") becomes who, each sentence a line. The
 // first line with real words leads; id-heavy lines before it follow it.
 function prettyState(text) {
   if (!text) return null;
@@ -385,6 +389,31 @@ function noPlanReason(item, text, person) {
   return text.trim() ? "Nothing to send" : "Type something first";
 }
 
+// An answer through the person key: rig_question_answer's arguments, and what you said.
+// Options when every question has one chosen and nothing is typed; your words when
+// nothing is chosen. An ask that takes words gets words only.
+function directQuestions(item, direct) {
+  return direct.answerWith === "words" ? [] : (direct.questions ?? item?.rows[0]?.humanQuestions ?? []);
+}
+function directPlan(item, direct, { text = "", choices = {} } = {}) {
+  if (!direct) return null;
+  const words = text.trim(), qs = directQuestions(item, direct);
+  const picked = qs.map(q => (q.options ?? []).find(o => o.id === choices[q.id]));
+  const base = { qitemId: direct.qitemId, revision: direct.revision };
+  if (qs.length && !words && picked.every(Boolean))
+    return { payload: { ...base, choices: qs.map((q, i) => ({ questionId: q.id, optionId: picked[i].id })) },
+      said: picked.map((o, i) => qs.length > 1 ? `${qs[i].question ?? qs[i].id}: ${o.label}` : o.label).join("\n") };
+  if (words && !picked.some(Boolean)) return { payload: { ...base, words }, said: words };
+  return null;
+}
+
+function noDirectReason(item, direct, text, choices) {
+  const n = directQuestions(item, direct).filter(q => (q.options ?? []).some(o => o.id === choices[q.id])).length;
+  if (n && text.trim()) return "Pick options or type an answer, not both";
+  if (n) return "Pick an option for each question, or type an answer instead";
+  return "Type something first";
+}
+
 export default class Missions extends View {
   init(_props, cx) {
     // cache[machine]: the inbox, its raw [slices, queue], stale PROGRESS paths,
@@ -422,6 +451,8 @@ export default class Missions extends View {
   key() { return where().machine ?? "local"; }
   argv(k) { return (props()?.rig ?? {})[k] ?? ["rig"]; }
   person() { return props()?.person ?? null; }
+  keyArgv(k) { const a = this.person()?.key?.[k]; return Array.isArray(a) && a.length ? a : null; }
+  canAnswer() { return Boolean(identityOf(this.person()) || this.keyArgv(this.key())); }
 
   // Item keys repeat across machines (gate:external:human-feedback), so a
   // machine switch closes the open card, the answer and the overlay.
@@ -692,17 +723,53 @@ export default class Missions extends View {
   startAnswer(entry, cx) {
     if (entry?.kind !== "gate" && entry?.kind !== "ask") return this.say("Nothing to answer on this card", cx);
     if (entry.answered) return this.say(`Already sent as a new task · waiting on ${entry.answered.join(", ") || "the seat"} to record it`, cx);
-    if (!identityOf(this.person())) return this.say(NO_ANSWER, cx);
+    if (!this.canAnswer()) return this.say(NO_ANSWER, cx);
     this.endAnswer();
     const input = InputState.new({ placeholder: entry.kind === "gate" ? "Your decision" : "Your answer" });
     input.on("submit", (_e, cx) => this.review(cx));
     input.on("focus", (_e, cx) => cx.notify());
     input.on("blur", (_e, cx) => cx.notify());
     // The machine is fixed here: the plan is built and run for the machine the answer was written on.
-    this.answer = { key: entry.key, kind: entry.kind, input, choices: {}, step: "edit", plan: [], out: null, on: where().machine, k: this.key() };
+    const keyArgv = this.keyArgv(this.key());
+    this.answer = { key: entry.key, kind: entry.kind, input, choices: {}, step: "edit", plan: [], out: null, on: where().machine, k: this.key(),
+      keyArgv, lookup: keyArgv ? "checking" : null, direct: null, send: null, entry };
     this.open = entry.key; this.sel = entry.key;
     input.focus();
+    if (keyArgv) this.lookUp(this.answer, entry, cx);
     cx.notify();
+  }
+
+  // Is this ask waiting on you in the person key's list? Its revision is what the answer names.
+  // Not listed (or the key unreachable): the fallback when there's an identity, else off.
+  // refresh: after a refused answer, only pick up the ask's new revision and questions.
+  lookUp(a, entry, cx, refresh = false) {
+    cx.spawn(async (cx) => {
+      const r = await exec(a.keyArgv[0], [...a.keyArgv.slice(1), "list"], { on: a.on, timeout: 60000 }).catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
+      if (this.answer !== a) return;
+      let found = null, err = null;
+      if (r.code !== 0) err = (r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n").pop();
+      else {
+        try {
+          const list = JSON.parse(r.stdout), ids = new Set(entry.rows.map(x => x.qitemId));
+          const hits = (list.items ?? []).filter(q => ids.has(q.qitemId));
+          found = entry.rows.length === 1 && hits.length === 1 ? hits[0] : null;
+          if (!found && !hits.length && list.more) err = "it lists only the first asks waiting on you, and not this one";
+        } catch { err = "its list wasn't JSON"; }
+      }
+      // A new revision is a new question: say so, drop the options picked for the old one,
+      // and leave Edit, then Review, as the only way on.
+      if (refresh) {
+        if (found) {
+          if (found.revision !== a.direct?.revision) Object.assign(a, { changed: true, choices: {} });
+          a.direct = found; cx.notify();
+        }
+        return;
+      }
+      a.direct = found;
+      a.lookup = found ? "found" : !identityOf(this.person()) ? "off" : err ? "error" : "none";
+      a.lookupErr = err;
+      cx.notify();
+    });
   }
 
   endAnswer() {
@@ -714,6 +781,16 @@ export default class Missions extends View {
   review(cx) {
     const a = this.answer, item = a && a.k === this.key() && this.items.get(a.key);
     if (!item) return;
+    if (a.lookup === "checking") return this.say("Checking your person key…", cx);
+    if (a.lookup === "off") return this.say(a.lookupErr ? `Person key: ${a.lookupErr}` : "Your person key doesn't list this one", cx);
+    if (a.direct) {
+      if (item.rows.length !== 1) return this.say("This has more than one row now: Esc, then Answer again", cx);
+      const send = directPlan(item, a.direct, { text: a.input.value(), choices: a.choices });
+      if (!send) return this.say(noDirectReason(item, a.direct, a.input.value(), a.choices), cx);
+      Object.assign(a, { send, plan: [], step: "confirm", out: null, changed: false, shownAt: Date.now(), released: !this.enterDown });
+      a.input.blur(); this.handle.focus();
+      return cx.notify();
+    }
     const plan = answerPlan(item, { text: a.input.value(), choices: a.choices }, this.argv(a.k), this.person());
     if (!plan.length) return this.say(noPlanReason(item, a.input.value(), this.person()), cx);
     // The Enter that submitted the field may reach onKey after this. It must not
@@ -726,7 +803,7 @@ export default class Missions extends View {
   edit(cx) {
     const a = this.answer;
     if (!a) return;
-    Object.assign(a, { step: "edit", plan: [], out: null });
+    Object.assign(a, { step: "edit", plan: [], send: null, out: null });
     a.input.focus();
     cx.notify();
   }
@@ -734,9 +811,25 @@ export default class Missions extends View {
   // The second press. Commands run in order and stop at the first failure.
   runAnswer(cx) {
     const a = this.answer;
-    if (!a || a.step !== "confirm" || !a.plan.length || a.k !== this.key()) return;
+    if (!a || a.step !== "confirm" || !(a.plan.length || a.send) || a.k !== this.key()) return;
     a.step = "running";
     cx.notify();
+    if (a.send) return cx.spawn(async (cx) => {
+      // rig-person makes at most three 15s calls after a keychain read; leave room for ssh.
+      const r = await exec(a.keyArgv[0], [...a.keyArgv.slice(1), "answer", JSON.stringify(a.send.payload)], { on: a.on, timeout: 90000 })
+        .catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
+      let sc = {}; try { sc = JSON.parse(r.stdout || "{}"); } catch {}
+      a.step = r.code === 0 ? "done" : "error";
+      a.out = r.code === 0
+        ? (sc.outcome === "already-recorded" ? `${sc.message || "Already recorded"} · as ${nameOf(this.person()) || "you"}` : `Answered as ${nameOf(this.person()) || "you"} · recorded on the ${a.kind}`)
+        : (r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n").slice(-4).join("\n")
+          + (r.code === 2 ? "" : "\nIf it reached OpenRig, answering again with the same words is safe.");
+      // Refused (changed, say): fetch the current revision so Edit, then Review, answers the ask as it is now.
+      if (r.code === 2 && this.answer === a) this.lookUp(a, a.entry, cx, true);
+      if (this.cache[a.k]) this.cache[a.k].at = 0;
+      this.refresh(cx);
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       const outs = [];
       for (const argv of a.plan) {
@@ -927,7 +1020,7 @@ export default class Missions extends View {
       .when(Boolean(s), e => e.child(v_flex().gap(4).pt(4).border_t(1).border_color(t.border)
         .child(div().text_size(10).text_color(t.dim).child(`${s.mission} / ${short(s.name)}`))
         .child(this.state(this.progress[`${this.key()}\n${s.path}`], t))))
-      .when((item.kind === "gate" || item.kind === "ask") && !item.answered && !identityOf(this.person()),
+      .when((item.kind === "gate" || item.kind === "ask") && !item.answered && !this.canAnswer(),
         e => e.child(div().text_size(11).text_color(t.dim).child(NO_ANSWER)))
       .child(this.actions(item, t))
       .when(this.answer?.key === item.key, e => e.child(this.answerPanel(item, t)));
@@ -982,7 +1075,7 @@ export default class Missions extends View {
 
   // Only the actions this card can take; each names its key.
   actions(entry, t) {
-    const answerable = (entry.kind === "gate" || entry.kind === "ask") && !entry.answered && Boolean(identityOf(this.person())), ev = this.evidenceOf(entry);
+    const answerable = (entry.kind === "gate" || entry.kind === "ask") && !entry.answered && this.canAnswer(), ev = this.evidenceOf(entry);
     return h_flex().pt(2).gap(4).flex_wrap()
       .when(answerable && this.answer?.key !== entry.key, e => e.child(this.button("act-answer", "Answer", "a", t, cx => this.startAnswer(entry, cx), { primary: true })))
       .when(Boolean(this.seatOf(entry)), e => e.child(this.button("act-seat", "Go to seat", "g", t, cx => this.goToSeat(entry, cx))))
@@ -993,14 +1086,17 @@ export default class Missions extends View {
 
   // The command shown is the confirmation: no separate "are you sure".
   answerPanel(item, t) {
-    const a = this.answer, qs = item.rows[0]?.humanQuestions ?? [], mono = String(settings()?.font_family ?? "");
+    const a = this.answer, mono = String(settings()?.font_family ?? "");
+    if (a.direct || a.lookup === "checking" || a.lookup === "off") return this.directPanel(item, t, mono);
+    const qs = item.rows[0]?.humanQuestions ?? [];
     const owners = [...new Set(a.plan.map(p => seatName(p[p.indexOf("--destination") + 1])))];
     const verb = owners.length > 1 ? `Send new tasks to ${owners.length} seats` : `Send new task to ${owners[0] ?? "seat"}`;
     const them = owners.length > 1 ? "each seat" : owners[0] ?? "the seat", records = owners.length > 1 ? "the seats record them" : "the seat records them";
     // What this really does, since it can't answer the row itself.
-    const fallback = item.kind === "gate"
+    const why = a.lookup === "none" ? "Your person key doesn't list this one. " : a.lookup === "error" ? `Person key unavailable (${a.lookupErr}). ` : "";
+    const fallback = why + (item.kind === "gate"
       ? `Fallback: this doesn't clear the gate, because this panel isn't a seat. It sends ${them} a new task with your words, and the gate stays until ${records}.`
-      : `Fallback: this doesn't answer the ask, because this panel isn't a seat. It sends ${them} a new task with your words, and the ask stays open until ${records}. To answer it directly, use Steering or rig tui, or reply in its Slack thread if it posted one.`;
+      : `Fallback: this doesn't answer the ask, because this panel isn't a seat. It sends ${them} a new task with your words, and the ask stays open until ${records}. To answer it directly, use Steering or rig tui, or reply in its Slack thread if it posted one.`);
     const editing = a.step === "edit", pickable = editing || a.step === "confirm" || a.step === "error";
     // What each send says, lifted from its body: the words between the header and "Record it as yourself".
     const said = (argv) => {
@@ -1038,6 +1134,54 @@ export default class Missions extends View {
         .child(this.button("run", verb, "⏎", t, cx => this.runAnswer(cx), { primary: true }))
         .child(this.button("edit", "Edit", "esc", t, cx => this.edit(cx)))))
       .when(a.step === "running", e => e.child(div().text_size(11).text_color(t.muted).child("Running…")))
+      .when(a.step === "done", e => e.child(div().text_size(11).text_color(t.done).child(`${a.out} · refreshing`)))
+      .when(a.step === "error", e => e
+        .child(div().text_size(11).line_height("16px").text_color(t.ansi1).child(a.out ?? "Failed"))
+        .child(h_flex().gap(4).child(this.button("edit", "Edit", "esc", t, cx => this.edit(cx)))));
+  }
+
+  // Answer through the person key: the question's options, your words, then what is sent and the exact command.
+  directPanel(item, t, mono) {
+    const a = this.answer, d = a.direct, name = nameOf(this.person()) || "you";
+    const qs = d ? directQuestions(item, d) : [];
+    // The ask as the key lists it: its summary, and for a words ask, its question text.
+    const asked = d ? [...new Set([d.summary, ...(d.answerWith === "words" ? (d.questions ?? []).map(q => q.question) : [])].filter(Boolean))] : [];
+    const editing = a.step === "edit", pickable = editing || a.step === "confirm" || a.step === "error";
+    const argv = a.send ? [...a.keyArgv, "answer", JSON.stringify(a.send.payload)] : null;
+    const note = a.lookup === "checking" ? "Checking your person key…"
+      : a.lookup === "off" ? (a.lookupErr ? `Person key unavailable: ${a.lookupErr}` : "Your person key doesn't list this one, and there's no person.identity for the fallback.")
+      : `Answers as ${name} through your person key. It's recorded as your answer and the ${item.kind} closes.`;
+    return v_flex().mt(4).p(8).gap(6).rounded(7).bg(t.background).border_1().border_color(t.border)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(div().text_size(11).line_height("16px").text_color(a.lookup === "off" ? t.ansi3 : t.muted).child(note))
+      .when(Boolean(a.changed), e => e.child(div().text_size(11).line_height("16px").text_color(t.ansi3)
+        .child("This ask changed since you reviewed it. Read it again, then Edit and Review.")))
+      .children(asked.map(s => div().text_size(12).line_height("17px").text_color(t.foreground).child(s)))
+      .children(qs.map(q => v_flex().gap(4)
+        .child(div().text_size(12).text_color(t.foreground).child(q.question ?? q.id))
+        .child(h_flex().gap(4).flex_wrap().children((q.options ?? []).map(o => {
+          const on = a.choices[q.id] === o.id;
+          return div().id(`missions-opt-${q.id}-${o.id}`).h(22).px(8).flex().items_center().rounded(5).text_size(11)
+            .border_1().border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : pickable ? t.muted : t.dim)
+            .when(pickable, e => e.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.choose(q.id, o.id, cx); }))
+            .child(o.recommended ? `${o.label} · recommended` : o.label);
+        })))))
+      .when(editing, e => e
+        .child(Input.new(a.input).h(28).px(8).rounded(6).border_1().border_color(t.border).bg(t.input).text_size(12))
+        .child(h_flex().gap(4)
+          .when(a.lookup === "found", e => e.child(this.button("review", "Review answer", "⏎", t, cx => this.review(cx), { primary: true })))
+          .child(this.button("cancel", "Cancel", "esc", t, cx => { this.endAnswer(); cx.notify(); }))))
+      .when(!editing && Boolean(a.send), e => e
+        .child(div().text_size(11).text_color(t.muted).child(`${name} said`))
+        .child(div().text_size(12).line_height("17px").text_color(t.foreground).child(a.send?.said ?? ""))
+        .child(div().pt(2).text_size(10).text_color(t.dim).child(`Runs on ${a.on ?? "this computer"}, exactly as shown:`))
+        .child(div().p(6).rounded(5).bg(t.raised).text_size(10).line_height("15px").text_color(t.dim)
+          .when(Boolean(mono), e => e.font_family(mono)).child(argv ? shell(argv) : "")))
+      .when(a.step === "confirm", e => e.child(h_flex().gap(4)
+        .child(this.button("run", `Answer as ${name}`, "⏎", t, cx => this.runAnswer(cx), { primary: true }))
+        .child(this.button("edit", "Edit", "esc", t, cx => this.edit(cx)))))
+      .when(a.step === "running", e => e.child(div().text_size(11).text_color(t.muted).child("Answering…")))
       .when(a.step === "done", e => e.child(div().text_size(11).text_color(t.done).child(`${a.out} · refreshing`)))
       .when(a.step === "error", e => e
         .child(div().text_size(11).line_height("16px").text_color(t.ansi1).child(a.out ?? "Failed"))
@@ -1196,4 +1340,4 @@ export default class Missions extends View {
 }
 
 // Pure parts, for the node harness.
-Missions.model = { classify, answerPlan, prettyState, tidyMarkdown, mediaRefs, forPerson, shell };
+Missions.model = { classify, answerPlan, directPlan, prettyState, tidyMarkdown, mediaRefs, forPerson, shell };
