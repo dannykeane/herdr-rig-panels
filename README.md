@@ -7,6 +7,18 @@ Two side panels for [Herdr.app](https://herdr.dev) for people who run [OpenRig](
 
 Both are external mods. They're derived from Herdr.app's `changes` mod 0.1.18, and they don't receive Herdr's updates.
 
+## What they look like
+
+Shown on demo data.
+
+**Missions**
+
+<table><tr><td align="center" valign="top"><img src="docs/screenshots/missions-default.png" width="200" alt="The inbox"><br><sub>The inbox</sub></td><td align="center" valign="top"><img src="docs/screenshots/missions-decision.png" width="200" alt="An open decision"><br><sub>An open decision</sub></td><td align="center" valign="top"><img src="docs/screenshots/missions-evidence.png" width="200" alt="Its evidence"><br><sub>Its evidence</sub></td><td align="center" valign="top"><img src="docs/screenshots/missions-collapsed.png" width="200" alt="Everything folded"><br><sub>Everything folded</sub></td></tr></table>
+
+**Team**
+
+<table><tr><td align="center" valign="top"><img src="docs/screenshots/team-collapsed.png" width="200" alt="The rig"><br><sub>The rig</sub></td><td align="center" valign="top"><img src="docs/screenshots/team-seat-expanded.png" width="200" alt="A seat with drift"><br><sub>A seat with drift</sub></td><td align="center" valign="top"><img src="docs/screenshots/team-role.png" width="200" alt="Its role file"><br><sub>Its role file</sub></td></tr><tr><td align="center" valign="top"><img src="docs/screenshots/team-agent-yaml.png" width="200" alt="Its agent.yaml"><br><sub>Its agent.yaml</sub></td><td align="center" valign="top"><img src="docs/screenshots/team-culture.png" width="200" alt="The rig's CULTURE.md"><br><sub>The rig's CULTURE.md</sub></td></tr></table>
+
 ## Before you install
 
 The mods run programs and read files outside their own folders. Read them first.
