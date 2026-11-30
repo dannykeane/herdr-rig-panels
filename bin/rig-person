@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Answer asks waiting on you through your OpenRig person key (see README, "Answering through a person key").
+
+    rig-person list                 the questions waiting on you, as JSON
+    rig-person answer '<json>'      {"qitemId", "revision", "words" | "choices"}: recorded as your answer
+
+The key is a person-bound MCP grant (rig mcp token add <name> --person <you> --allow
+question:read,answer) served over HTTP, by default on loopback port 7437. The token
+comes from the login keychain, else a token file, and is never printed. Exit 0 on
+success; 2 when the server refused the answer (changed, closed); 1 when it couldn't
+be asked. An answer the server already had (a retry after a timeout) is a success.
+The Missions panel runs this (person.key in its props). Python 3.9+, stdlib only.
+
+Environment: RIG_PERSON_URL, RIG_PERSON_KEYCHAIN, RIG_PERSON_TOKEN_FILE override
+the defaults below (as do --url, --keychain, --token-file).
+"""
+import argparse, json, os, subprocess, sys, urllib.error, urllib.request
+
+DEFAULT_URL = "http://127.0.0.1:7437/mcp"
+DEFAULT_SERVICE = "openrig-person"
+DEFAULT_FILE = "~/.config/openrig/person-token"
+
+
+def fail(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def token(service, path):
+    if service and os.path.exists("/usr/bin/security"):
+        try:
+            r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-w"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        with open(os.path.expanduser(path)) as f:
+            t = f.read().strip()
+        if t:
+            return t
+    except OSError:
+        pass
+    fail("no person key token: none in keychain service %s or %s" % (service, path))
+
+
+class Client:
+    def __init__(self, url, tok):
+        self.url, self.tok, self.sid, self.n = url, tok, None, 0
+
+    def post(self, msg):
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+             "MCP-Protocol-Version": "2025-06-18", "Authorization": "Bearer " + self.tok}
+        if self.sid:
+            h["Mcp-Session-Id"] = self.sid
+        req = urllib.request.Request(self.url, data=json.dumps(msg).encode(), headers=h, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                self.sid = r.headers.get("Mcp-Session-Id") or self.sid
+                body = r.read().decode()
+        except urllib.error.HTTPError as e:
+            fail("person key server at %s refused the token" % self.url if e.code in (401, 403)
+                 else "person key server at %s: HTTP %d" % (self.url, e.code))
+        except (urllib.error.URLError, OSError) as e:
+            fail("person key server at %s isn't answering: %s" % (self.url, getattr(e, "reason", e)))
+        for line in body.splitlines():
+            if line.startswith("data:"):
+                body = line[5:]
+        return json.loads(body) if body.strip().startswith("{") else {}
+
+    def request(self, method, params):
+        self.n += 1
+        r = self.post({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
+        if "error" in r:
+            fail("person key server: %s" % r["error"].get("message", r["error"]))
+        return r.get("result", {})
+
+    def open(self):
+        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "rig-person", "version": "1"}})
+        self.post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return self
+
+    def tool(self, name, args):
+        res = self.request("tools/call", {"name": name, "arguments": args})
+        sc = res.get("structuredContent")
+        if sc is None:
+            text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+            try:
+                sc = json.loads(text)
+            except ValueError:
+                sc = {"ok": False, "message": text or "no answer from %s" % name}
+        return res.get("isError", False), sc
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--url", default=os.environ.get("RIG_PERSON_URL", DEFAULT_URL))
+    p.add_argument("--keychain", default=os.environ.get("RIG_PERSON_KEYCHAIN", DEFAULT_SERVICE),
+                   help="login keychain service holding the token (macOS)")
+    p.add_argument("--token-file", default=os.environ.get("RIG_PERSON_TOKEN_FILE", DEFAULT_FILE),
+                   help="token file, used when the keychain has none")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    a = sub.add_parser("answer")
+    a.add_argument("payload", help='JSON: {"qitemId", "revision", "words"} or {..., "choices": [{"questionId", "optionId"}]}')
+    args = p.parse_args()
+
+    if args.cmd == "answer":
+        try:
+            payload = json.loads(args.payload)
+        except ValueError:
+            fail("answer takes one JSON argument")
+        keep = {k: payload[k] for k in ("qitemId", "revision", "words", "choices") if k in payload}
+        if not keep.get("qitemId") or not keep.get("revision") or not (keep.get("words") or keep.get("choices")):
+            fail("answer needs qitemId, revision, and words or choices")
+
+    client = Client(args.url, token(args.keychain, args.token_file)).open()
+    if args.cmd == "list":
+        err, sc = client.tool("rig_question_list", {})
+        print(json.dumps(sc))
+        if err or sc.get("ok") is False:
+            fail(sc.get("message") or "the person key couldn't list questions")
+        return
+    # ok with outcome answered, recorded or already-recorded: the answer stands.
+    err, sc = client.tool("rig_question_answer", keep)
+    print(json.dumps(sc))
+    if err or not sc.get("ok"):
+        fail(sc.get("message") or "not answered: %s" % sc.get("outcome", "unknown"), 2)
+
+
+if __name__ == "__main__":
+    main()
