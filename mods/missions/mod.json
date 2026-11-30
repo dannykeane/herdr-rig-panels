@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Missions",
+  "palette": [
+    { "title": "Missions: collapse all", "command": "missions.collapse-all", "words": "fold sections projects panel openrig" },
+    { "title": "Missions: expand all", "command": "missions.expand-all", "words": "unfold sections projects panel openrig" }
+  ]
+}
