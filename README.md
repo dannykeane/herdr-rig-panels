@@ -16,6 +16,7 @@ The mods run programs and read files outside their own folders. Read them first.
 - `rig`, to read the queue, slices, seats, specs and config.
 - `curl` (Team), for two GET requests to that machine's OpenRig daemon, at the address `rig config get` reports. They give each seat's delivered culture, role and `TEAM.md` paths and the rig's spec root, which no `rig` command prints.
 - `sh`, with the usual file tools and `git`, to find, hash, date and read files.
+- Missions, only if you set `person.key`: the program it names (normally `bin/rig-person`), which reads your token from the login keychain (`/usr/bin/security`) or a token file and calls your person key server.
 
 **They read** slice `PROGRESS.md` files, evidence files that queue rows point to, and the rig spec, culture and role files that OpenRig recorded.
 
@@ -113,14 +114,14 @@ A person key is an OpenRig MCP grant bound to you that can only read and answer 
    rig mcp token add my-person --seat <your front seat> --rig <rigs> --person <you> --allow question:read,answer
    ```
 
-   It prints the token once. Store it straight away, without echoing it: in the macOS login keychain under the service `openrig-person`, or in `~/.config/openrig/person-token` with mode 0600.
-2. Serve the grant over HTTP on loopback. `rig-person` expects `http://127.0.0.1:7437/mcp`.
+   It prints the token once. Store it straight away, without echoing it: in the macOS login keychain (`security add-generic-password -s openrig-person -a "$USER" -w` prompts for it), or in `~/.config/openrig/person-token` with mode 0600. `rig-person` refuses a token file other users can read.
+2. Serve the grant over HTTP on loopback. `rig-person` expects `http://127.0.0.1:7437/mcp`. It sends plain http only to a loopback address and never follows a redirect with the token. Any program on the machine can listen on that port, so start the server at login (a LaunchAgent, say) before anything else can take it.
 3. Check it: `bin/rig-person list` prints the asks waiting on you as JSON. It never prints the token.
-4. Add `person.key` to the Missions props, with the full path to `bin/rig-person` on each machine.
+4. Add `person.key` to the Missions props, with the full path to `bin/rig-person` on each machine. Key it by the Herdr machine name, as with `rig`: the panel runs it on that machine through Herdr, so don't wrap it in `ssh` yourself.
 
 `RIG_PERSON_URL`, `RIG_PERSON_KEYCHAIN` and `RIG_PERSON_TOKEN_FILE` (or `--url`, `--keychain`, `--token-file`) change the address, keychain service and token file. `rig-person answer` exits 0 when the answer stands (including one the server already had), 2 when the server refused it, and 1 when it couldn't reach the server.
 
-Answers made this way are recorded as yours. Only send words you typed yourself.
+Answers made this way are recorded as yours. Only send words you typed yourself. Your answer is passed as an argument, so other users on that machine can see it in `ps` while it runs.
 
 ## Limits
 

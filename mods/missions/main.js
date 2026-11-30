@@ -756,7 +756,15 @@ export default class Missions extends View {
           if (!found && !hits.length && list.more) err = "it lists only the first asks waiting on you, and not this one";
         } catch { err = "its list wasn't JSON"; }
       }
-      if (refresh) { if (found) { a.direct = found; cx.notify(); } return; }
+      // A new revision is a new question: say so, drop the options picked for the old one,
+      // and leave Edit, then Review, as the only way on.
+      if (refresh) {
+        if (found) {
+          if (found.revision !== a.direct?.revision) Object.assign(a, { changed: true, choices: {} });
+          a.direct = found; cx.notify();
+        }
+        return;
+      }
       a.direct = found;
       a.lookup = found ? "found" : !identityOf(this.person()) ? "off" : err ? "error" : "none";
       a.lookupErr = err;
@@ -779,7 +787,7 @@ export default class Missions extends View {
       if (item.rows.length !== 1) return this.say("This has more than one row now: Esc, then Answer again", cx);
       const send = directPlan(item, a.direct, { text: a.input.value(), choices: a.choices });
       if (!send) return this.say(noDirectReason(item, a.direct, a.input.value(), a.choices), cx);
-      Object.assign(a, { send, plan: [], step: "confirm", out: null, shownAt: Date.now(), released: !this.enterDown });
+      Object.assign(a, { send, plan: [], step: "confirm", out: null, changed: false, shownAt: Date.now(), released: !this.enterDown });
       a.input.blur(); this.handle.focus();
       return cx.notify();
     }
@@ -1136,6 +1144,8 @@ export default class Missions extends View {
   directPanel(item, t, mono) {
     const a = this.answer, d = a.direct, name = nameOf(this.person()) || "you";
     const qs = d ? directQuestions(item, d) : [];
+    // The ask as the key lists it: its summary, and for a words ask, its question text.
+    const asked = d ? [...new Set([d.summary, ...(d.answerWith === "words" ? (d.questions ?? []).map(q => q.question) : [])].filter(Boolean))] : [];
     const editing = a.step === "edit", pickable = editing || a.step === "confirm" || a.step === "error";
     const argv = a.send ? [...a.keyArgv, "answer", JSON.stringify(a.send.payload)] : null;
     const note = a.lookup === "checking" ? "Checking your person key…"
@@ -1145,6 +1155,9 @@ export default class Missions extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => cx.stop_propagation())
       .child(div().text_size(11).line_height("16px").text_color(a.lookup === "off" ? t.ansi3 : t.muted).child(note))
+      .when(Boolean(a.changed), e => e.child(div().text_size(11).line_height("16px").text_color(t.ansi3)
+        .child("This ask changed since you reviewed it. Read it again, then Edit and Review.")))
+      .children(asked.map(s => div().text_size(12).line_height("17px").text_color(t.foreground).child(s)))
       .children(qs.map(q => v_flex().gap(4)
         .child(div().text_size(12).text_color(t.foreground).child(q.question ?? q.id))
         .child(h_flex().gap(4).flex_wrap().children((q.options ?? []).map(o => {
