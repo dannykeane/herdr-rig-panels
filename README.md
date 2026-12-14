@@ -36,6 +36,72 @@ The mods run programs and read files outside their own folders. Read them first.
 
 **Changes to OpenRig:** Team makes none. Missions makes one kind, and only if you set `person.key` or `person.identity` (see below): Answer records your answer to an ask, or creates a new queue row. It shows you the exact command and runs it when you press a second time.
 
+## Set up another Mac with the same look
+
+This takes an Apple Silicon Mac from nothing to Herdr.app with Review, Missions and Team in its side panel and tab row, their keys, and the soft grey outline on the focused pane. The installer also covers Linux and Windows, and Intel Macs have no build; these steps have only been worked through for Apple Silicon.
+
+1. **Get git and Python**, if `git --version` asks you to install them:
+
+   ```sh
+   xcode-select --install
+   ```
+
+2. **Install Herdr.app.** This is the app, not the terminal program that `herdr.dev/install.sh` installs. It puts `Herdr.app` in `~/Applications` and `herdr-app` in `~/.local/bin`:
+
+   ```sh
+   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+   Add that `export` line to `~/.zshrc` to keep it. Then open Herdr once, so it writes its own layouts and mods:
+
+   ```sh
+   open ~/Applications/Herdr.app
+   ```
+
+3. **Install OpenRig**, if this Mac runs rigs or you want the panels to read one here. Follow [OpenRig's README](https://github.com/mvschwarz/openrig#readme); `rig --version` should print a version.
+
+4. **Back up Herdr's settings.** `herdr-app-before` must not exist yet:
+
+   ```sh
+   cp -R ~/.config/herdr-app ~/herdr-app-before
+   ```
+
+5. **Clone this repository** and apply the look. The `-b` matters until this branch is merged into `main`:
+
+   ```sh
+   git clone -b danny/new-look-panels https://github.com/dannykeane/herdr-rig-panels.git
+   cd herdr-rig-panels
+   bin/apply-look
+   ```
+
+   Read [Before you install](#before-you-install) first: the mods run programs and read files. The script copies the three mods, makes a layout called `rig-panels` from your Herdr's `main`, makes a tab row with the extra buttons from your Herdr's `sheet-tabs`, and adds the keys. It sets the text size to 12 only if you haven't set one. It changes nothing if any of those is already there, or if your Herdr draws these differently from 0.1.21, and it says which.
+
+6. **Switch to it.** Quit Herdr (cmd-q; your sessions keep running), open it again, then:
+
+   ```sh
+   herdr-app do layout.switch '{"name":"rig-panels"}'
+   ```
+
+**What you should see:** Review, Missions and Team buttons in the tab row next to Files and Changes. cmd-shift-r, cmd-shift-m and cmd-shift-t open each panel in the side panel, and a second press closes it. The focused pane has a soft grey outline rather than a bright one. Light or dark follows macOS. Team finds a rig by the space's name, so name a space after the rig. To check the mods loaded:
+
+```sh
+for m in panel-tabs missions team panel-keys; do herdr-app check ~/.config/herdr-app/mods/$m; done
+```
+
+**Settings for your machines.** The look and keys are in [`settings/look.json`](settings/look.json). Nothing about your machines is: if `rig` is on a remote machine at an unusual path, or you want Answer or dated spec files, copy what you need from its `examples` into the `missions` and `team` blocks of `~/.config/herdr-app/layouts/rig-panels.json` (see [Settings](#settings)).
+
+**What's missing until OpenRig releases.** These steps don't change OpenRig's Rig view. Its new look (rounded cards named after the rig, the view strip in the tab row, matching gaps and the soft grey outline on the focused card) is on the [`danny/herdr-rig-view-new-look`](https://github.com/dannykeane/openrig/tree/danny/herdr-rig-view-new-look) branch and in no release. There is no tested safe way to get it early: running an unreleased build would replace the OpenRig your agents are running on. Until then a Rig view looks the way your installed OpenRig draws it.
+
+**Undo.** `herdr-app do layout.switch '{"name":"main"}'` goes back to Herdr's own layout. To put every setting back, quit Herdr, then:
+
+```sh
+mv ~/.config/herdr-app ~/herdr-app-after
+mv ~/herdr-app-before ~/.config/herdr-app
+```
+
+The rest of this page is about installing the panels by hand.
+
 ## Install
 
 You need Herdr.app (written against 0.1.18), and `rig` on each machine you look at (written against OpenRig 0.7.25). A remote machine also needs `sh`, `git` and, for Team, `curl`.
@@ -122,7 +188,7 @@ Then in `keys.json`:
 }
 ```
 
-A key opens its panel, and closes it on a second press. There are no tab-row buttons for these two panels, and
+A key opens its panel, and closes it on a second press. This manual route adds no tab-row buttons (`bin/apply-look` does), and
 herdr-app's per-space memory of the open side panel covers only Files and Changes.
 
 ## Settings
@@ -187,7 +253,7 @@ python3 kit/kit.py --check  # fail if a copy differs
 
 ## Remove
 
-Delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
+If you used `bin/apply-look`, see **Undo** above. By hand: delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
 
 ## License
 

@@ -1,4 +1,4 @@
-// Keys for Missions and Team in herdr-app's side panel (the `main` layout's `panel-body` stack).
+// Keys for Review, Missions and Team in herdr-app's side panel (the `main` layout's `panel-body` stack).
 // A hidden panel can't receive its own command, so this empty block, which is always shown, does it.
 import { View, div } from "gpui";
 import { run, layout, nextCommand } from "herdr";
@@ -18,7 +18,7 @@ export default class PanelKeys extends View {
     cx.spawn(async () => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "missions" || command === "team") this.toggle(command);
+        if (command === "review" || command === "missions" || command === "team") this.toggle(command);
       }
     });
   }
