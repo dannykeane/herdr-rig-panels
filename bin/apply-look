@@ -32,6 +32,19 @@ def write(path, text):
         f.write(text)
 
 
+def read_json(path, default=None):
+    """A JSON object from `path`; `default` if the file is absent and one is given."""
+    if default is not None and not os.path.exists(path):
+        return default
+    try:
+        value = json.loads(read(path))
+    except (OSError, ValueError) as error:
+        stop(f"cannot read {path}: {error}")
+    if not isinstance(value, dict):
+        stop(f"{path} is not a JSON object.")
+    return value
+
+
 def find(node, ident):
     if node.get("id") == ident:
         return node
@@ -69,10 +82,16 @@ def tab_row_code():
 
 
 def main():
-    look = json.loads(read(sys.argv[1] if len(sys.argv) > 1 else f"{REPO}/settings/look.json"))
-    name = look["layout"]
+    # Everything is read and built before the first write, so a problem leaves nothing half installed.
+    look_path = sys.argv[1] if len(sys.argv) > 1 else f"{REPO}/settings/look.json"
+    look = read_json(look_path)
+    try:
+        name, color, key_map = look["layout"], look["focus_color"], look["keys"]
+        props = {ident: look["panels"][ident] for ident in ("missions", "team")}
+    except (KeyError, TypeError) as error:
+        stop(f"{look_path} is missing {error}.")
 
-    for needed in ("layouts/main.json", "mods/sheet-tabs/main.js", "mods/review/main.js"):
+    for needed in ("layouts/main.json", "mods/sheet-tabs/main.js", "mods/sheet-tabs/mod.json", "mods/review/main.js"):
         if not os.path.exists(f"{HOME}/{needed}"):
             stop(f"{HOME}/{needed} is missing. Open Herdr.app once, then run this again.")
     created = [f"layouts/{name}.json", "mods/missions", "mods/team", "mods/panel-keys", "mods/panel-tabs"]
@@ -81,27 +100,29 @@ def main():
         stop(f"already there, and not overwritten: {', '.join(taken)} (in {HOME}).")
 
     keys_path = f"{HOME}/keys.json"
-    keys = json.loads(read(keys_path)) if os.path.exists(keys_path) else {}
+    keys = read_json(keys_path, {})
     if f"layout:{name}" in keys:
         stop(f'keys.json already has a "layout:{name}" section.')
     settings_path = f"{HOME}/settings.json"
-    settings = json.loads(read(settings_path)) if os.path.exists(settings_path) else {}
+    settings = read_json(settings_path, {})
 
-    layout = json.loads(read(f"{HOME}/layouts/main.json"))
+    layout = read_json(f"{HOME}/layouts/main.json")
     body, bottom, tabs, pane_block = (find(layout, i) for i in ("panel-body", "work-bottom", "tabs", "main"))
     pane = ((pane_block or {}).get("content") or {}).get("pane") or {}
     if not (body and bottom is not None and tabs and "focus" in pane):
         stop("this Herdr version lays out `main` differently (written against 0.1.21).")
-    pane["focus"]["color"] = look["focus_color"]
+    pane["focus"]["color"] = color
     body["children"].append({"id": "review", "type": "block",
                              "content": {"mod": "review", "props": {"bare": True}}})
     for ident in ("missions", "team"):
         body["children"].append({"id": ident, "type": "block",
-                                 "content": {"mod": ident, "props": look["panels"][ident]}})
+                                 "content": {"mod": ident, "props": props[ident]}})
     bottom.setdefault("children", []).append(
         {"id": "panel-keys", "type": "block", "size": {"px": 0}, "content": {"mod": "panel-keys"}})
     tabs["content"]["mod"] = "panel-tabs"
     code = tab_row_code()
+    mod = read_json(f"{HOME}/mods/sheet-tabs/mod.json")
+    mod["cloned_from"] = {"name": "sheet-tabs"}
 
     backup = f"{HOME}/backups/apply-look-{time.strftime('%Y%m%d-%H%M%S')}"
     os.makedirs(backup)
@@ -115,12 +136,9 @@ def main():
         shutil.copy(f"{REPO}/settings/icons/{ident}.svg", f"{HOME}/mods/{ident}/")
     shutil.copytree(f"{HOME}/mods/sheet-tabs", f"{HOME}/mods/panel-tabs")
     write(f"{HOME}/mods/panel-tabs/main.js", code)
-    mod_path = f"{HOME}/mods/panel-tabs/mod.json"
-    mod = json.loads(read(mod_path))
-    mod["cloned_from"] = {"name": "sheet-tabs"}
-    write(mod_path, json.dumps(mod, indent=2) + "\n")
+    write(f"{HOME}/mods/panel-tabs/mod.json", json.dumps(mod, indent=2) + "\n")
     write(f"{HOME}/layouts/{name}.json", json.dumps(layout, indent=2) + "\n")
-    keys[f"layout:{name}"] = look["keys"]
+    keys[f"layout:{name}"] = key_map
     write(keys_path, json.dumps(keys, indent=2) + "\n")
     if "font_size" in look and "font_size" not in settings:
         settings["font_size"] = look["font_size"]

@@ -251,6 +251,8 @@ python3 kit/kit.py          # refresh the copies
 python3 kit/kit.py --check  # fail if a copy differs
 ```
 
+`python3 -m unittest discover tests` runs `bin/apply-look` against a made-up Herdr home.
+
 ## Remove
 
 If you used `bin/apply-look`, see **Undo** above. By hand: delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
