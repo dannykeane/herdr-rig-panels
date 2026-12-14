@@ -426,6 +426,11 @@ function noDirectReason(item, direct, text, choices) {
   return "Type something first";
 }
 
+// The list's columns, left to right: fold triangle, dot, text. Headers and items share
+// them; a header starts INSET + its 1px border + PAD in.
+const INSET = 6, PAD = 8, SLOT = 7, GAP = 7, STEP = SLOT + GAP;
+const TEXT_X = INSET + 1 + PAD + 2 * STEP;
+
 export default class Missions extends View {
   init(_props, cx) {
     // cache[machine]: the inbox, its raw [slices, queue], stale PROGRESS paths,
@@ -975,8 +980,9 @@ export default class Missions extends View {
   }
 
   frame(key, t, node) {
+    // One slot in from a header's padding, so an item's dot sits under the header's.
     const open = this.open === key, sel = this.sel === key;
-    return node.id(`missions-item-${key}`).flex_none().mx(6).px(8).py(4).rounded(7).cursor_pointer()
+    return node.id(`missions-item-${key}`).flex_none().mx(INSET).pl(PAD + STEP).pr(PAD).py(4).rounded(7).cursor_pointer()
       .border_1().border_color(sel && !open ? t.border : t.background)
       .when(open, e => e.bg(t.selected)).hover(st => st.bg(open ? t.selected : t.hover))
       .on_click((_e, cx) => { this.handle.focus(); const entry = this.items.get(key); if (entry) this.toggle(entry, cx); });
@@ -984,15 +990,20 @@ export default class Missions extends View {
 
   // Titles wrap instead of truncating; the right column holds the wait or seat.
   head(dot, title, right, t) {
-    return h_flex().w_full().gap(7).items_start()
-      .child(div().mt(6).w(7).flex_none().child(dot))
+    return h_flex().w_full().gap(GAP).items_start()
+      .child(this.slot(dot).mt(6))
       .child(div().flex_1().min_w(0).line_height("18px").child(title))
       .when(Boolean(right), e => e.child(div().flex_none().mt(1).max_w(110).truncate().text_size(11).text_color(t.dim).child(right)));
   }
 
   sub(parts, t) {
     const text = parts.filter(Boolean).join(" · ");
-    return text ? div().pl(14).text_size(11).text_color(t.dim).truncate().child(text) : null;
+    return text ? div().pl(STEP).text_size(11).text_color(t.dim).truncate().child(text) : null;
+  }
+
+  // The dot column, in headers and items alike; empty in a header without a dot.
+  slot(dot) {
+    return div().w(SLOT).flex_none().flex().justify_center().when(Boolean(dot), e => e.child(dot));
   }
 
   dot(color, hollow) {
@@ -1021,7 +1032,7 @@ export default class Missions extends View {
   itemDetail(item, t) {
     const r = item.rows[0], s = item.slice;
     const holders = [...new Set(item.holding.map(h => seatName(h.destinationSession)))];
-    return v_flex().pl(14).pt(6).pb(10).gap(6).text_size(12)
+    return v_flex().pl(STEP).pt(6).pb(10).gap(6).text_size(12)
       .when(Boolean(r.humanDetail), e => e.child(div().line_height("17px").text_color(t.foreground).child(clip(shorten(r.humanDetail), 600))))
       .when(item.rows.length > 1, e => e.child(v_flex().gap(2).children(item.rows.slice(0, ROWS_SHOWN).map(x =>
         div().text_size(11).text_color(t.muted).truncate().child(`${seatName(x.destinationSession)} · ${titleOf(x)}`)))
@@ -1054,7 +1065,7 @@ export default class Missions extends View {
 
   cardDetail(c, t) {
     const queue = c.kind === "queue", related = [...(queue ? [] : c.rows), ...(c.behind ?? [])];
-    return v_flex().pl(14).pt(6).pb(10).gap(8).text_size(12)
+    return v_flex().pl(STEP).pt(6).pb(10).gap(8).text_size(12)
       .when(!queue, e => e.child(this.state(this.progress[`${this.key()}\n${c.path}`], t)))
       .when(queue, e => e.child(div().line_height("17px").text_color(t.foreground).child(titleOf(c.rows[0]))))
       .when(related.length > 0, e => e.child(v_flex().gap(3).pt(6).border_t(1).border_color(t.border)
@@ -1202,15 +1213,15 @@ export default class Missions extends View {
 
   // An empty Needs you or In flight: a heading that can't fold, and a quiet line.
   heading(label, t) {
-    return h_flex().h(28).flex_none().mx(6).px(8).mt(6).gap(7).items_center()
-      .child(div().w(7).flex_none())
-      .child(div().w(7).flex_none().child(this.dot(t.border)))
+    return h_flex().h(28).flex_none().mx(INSET).px(PAD).mt(6).gap(GAP).items_center().border_1().border_color(t.background)
+      .child(this.slot())
+      .child(this.slot(this.dot(t.border)))
       .child(div().font_semibold().text_size(12).child(label))
       .child(div().text_size(11).text_color(t.dim).child("0"));
   }
 
   quiet(text, t) {
-    return div().flex_none().px(28).pb(4).text_size(11).text_color(t.dim).child(text);
+    return div().flex_none().pl(TEXT_X).pr(PAD + INSET).pb(4).text_size(11).text_color(t.dim).child(text);
   }
 
   // A header folds what's under it, on Enter or a click. Folded, it is one line: name,
@@ -1219,11 +1230,11 @@ export default class Missions extends View {
   header(list, entry, { id, label, count, preview, dot = null }, t) {
     const { key } = entry, group = entry.kind === "group", sel = this.sel === key;
     const open = group ? !this.folded.has(key) : this.sec[entry.sec];
-    this.add(list, key, entry, h_flex().id(id).h(group ? 24 : 28).flex_none().mx(6).px(8).mt(dot ? 6 : group ? 0 : 2)
-      .gap(7).items_center().rounded(7).cursor_pointer().border_1().border_color(sel ? t.border : t.background).hover(s => s.bg(t.hover))
+    this.add(list, key, entry, h_flex().id(id).h(group ? 24 : 28).flex_none().mx(INSET).px(PAD).mt(dot ? 6 : group ? 0 : 2)
+      .gap(GAP).items_center().rounded(7).cursor_pointer().border_1().border_color(sel ? t.border : t.background).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => { this.handle.focus(); this.sel = key; this.fold(entry, cx); })
-      .child(div().w(7).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
-      .when(Boolean(dot), e => e.child(div().w(7).flex_none().child(dot)))
+      .child(div().w(SLOT).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(this.slot(dot))
       .child(div().flex_none().min_w(0).max_w(group ? 180 : 200).truncate().font_semibold().text_size(group ? 11 : 12)
         .text_color(dot ? t.foreground : t.muted).child(label))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)))
@@ -1289,7 +1300,7 @@ export default class Missions extends View {
     if (missions.length) {
       const head = { id: "missions-sec-missions", label: "All missions", count: missions.length, preview: missions.slice(0, 4).map(m => m.name).join(", ") };
       if (this.header(list, { kind: "section", key: "section:missions", sec: "missions" }, head, t))
-        for (const m of missions) list.push(h_flex().flex_none().px(28).py(2).gap(8).items_center()
+        for (const m of missions) list.push(h_flex().flex_none().pl(TEXT_X).pr(PAD + INSET).py(2).gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)));
     }
