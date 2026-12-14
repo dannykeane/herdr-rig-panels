@@ -94,3 +94,27 @@ test("the mission list still shows when the first load gets nothing else", async
   assert.equal(data.missions.length, 3);
   assert.match(data.error, /daemon unreachable/);
 });
+
+const panelWith = (read) => Object.assign(Object.create(Missions.prototype), {
+  open: null, sel: null, items: new Map(), place: {}, sec: { missions: true }, folded: new Set(), progress: {},
+  key: () => "local", readProgress: (_k, _on, path) => read.push(path),
+});
+const row = { kind: "mission", key: "mission:/m/busy", path: "/m/busy", name: "busy" };
+
+test("opening a mission reads its PROGRESS.md, as opening a slice does", () => {
+  const read = [], panel = panelWith(read), cx = { notify() {} };
+  panel.toggle(row, cx);
+  assert.equal(panel.open, row.key);
+  assert.deepEqual(read, ["/m/busy"]);
+  panel.toggle(row, cx);
+  assert.equal(panel.open, null);
+});
+
+test("a mission row's evidence is its PROGRESS.md and copy takes its name", () => {
+  const panel = panelWith([]);
+  assert.deepEqual(panel.evidenceOf(row), { path: "/m/busy/PROGRESS.md" });
+  let copied, said;
+  panel.say = (words) => { said = words; };
+  panel.copyId(row, { write_to_clipboard: (text) => { copied = text; } });
+  assert.deepEqual([copied, said], ["busy", "Copied mission name"]);
+});

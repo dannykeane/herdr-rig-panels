@@ -15,7 +15,8 @@ import { Buffer } from "buffer";
 //   In flight: active slices and work chains, grouped by mission.
 //   Waiting on outside, Parked, Done: one line each until opened.
 //   All missions: every mission on the machine with its slice counts, including
-//     those with no slices or nothing running (`rig scope mission ls`).
+//     those with no slices or nothing running (`rig scope mission ls`). A
+//     mission opens like a slice: PROGRESS.md, then its slices and open work.
 // Every section folds on Enter or a click, and below Needs you so does each project
 // in a section that spans several; folds stay across reloads. Option-Enter on a section
 // header takes its projects along. [ and ] (the header's far-right button, and the
@@ -55,7 +56,7 @@ const WORKING = ["in-progress", "in_progress", "claimed", "active"];
 const LOOSE = "Loose work";
 // Sections open until folded; the quiet ones start folded. Folded project headers kept, at most.
 const OPEN = { you: true, held: false, flight: true, outside: false, parked: false, done: false, missions: true };
-const FOLDS_KEPT = 200;
+const FOLDS_KEPT = 200, MISSION_LINES = 8;
 
 // Entries by project, projects in the order their first entry comes.
 function byProject(entries, missionOf) {
@@ -240,6 +241,8 @@ const onWords = (on, who) => !on ? null : who.seat(on) ? "you" : GATE.test(on) ?
 function missionList(missionOut) {
   return (missionOut?.missions ?? []).map(m => ({
     name: m.name,
+    path: m.path,
+    total: m.activeSliceCount + m.shippedSliceCount + m.closedSliceCount,
     counts: [[m.activeSliceCount, "open"], [m.shippedSliceCount, "shipped"], [m.closedSliceCount, "closed"]]
       .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`).join(" · ") || "no slices",
   })).sort((a, b) => a.name.localeCompare(b.name));
@@ -560,8 +563,8 @@ export default class Missions extends View {
 
   // The open card's PROGRESS.md, read again; an unreadable file keeps what was read before.
   reread(k, on, cx) {
-    const s = this.sliceFor(this.items.get(this.open)) ?? this.cache[k]?.slices.find(s => s.path === this.open && s.kind === "slice");
-    if (s) this.readProgress(k, on, s.path, cx);
+    const path = this.progressDir(this.items.get(this.open)) ?? this.cache[k]?.slices.find(s => s.path === this.open && s.kind === "slice")?.path;
+    if (path) this.readProgress(k, on, path, cx);
   }
 
   readProgress(k, on, path, cx) {
@@ -575,6 +578,9 @@ export default class Missions extends View {
 
   sliceFor(entry) { return entry?.kind === "slice" ? entry : entry?.slice ?? null; }
 
+  // The folder whose PROGRESS.md an entry shows: a mission's own, else its slice's.
+  progressDir(entry) { return entry?.kind === "mission" ? entry.path : this.sliceFor(entry)?.path ?? null; }
+
   // Opens or closes a card (or a needs-you item). Clicks and keys only reach shown cards;
   // a caller opening a folded one (a test, a demo) unfolds its section and project.
   toggle(entry, cx) {
@@ -587,8 +593,8 @@ export default class Missions extends View {
         if (sec) this.sec[sec] = true;
         this.folded.delete(group); this.save();
       }
-      const s = this.sliceFor(this.items.get(key) ?? entry);
-      if (s && !(`${k}\n${s.path}` in this.progress)) this.readProgress(k, where().machine, s.path, cx);
+      const path = this.progressDir(this.items.get(key) ?? entry);
+      if (path && !(`${k}\n${path}` in this.progress)) this.readProgress(k, where().machine, path, cx);
     }
     cx.notify();
   }
@@ -618,10 +624,11 @@ export default class Missions extends View {
   }
 
   copyId(entry, cx) {
-    const text = entry.kind === "slice" ? entry.name : (entry.rows ?? []).map(r => r.qitemId).join("\n");
+    const named = entry.kind === "slice" || entry.kind === "mission";
+    const text = named ? entry.name : (entry.rows ?? []).map(r => r.qitemId).join("\n");
     if (!text) return;
     cx.write_to_clipboard(text);
-    this.say(entry.kind === "slice" ? "Copied slice name" : entry.rows.length > 1 ? `Copied ${entry.rows.length} ids` : "Copied id", cx);
+    this.say(named ? `Copied ${entry.kind} name` : entry.rows.length > 1 ? `Copied ${entry.rows.length} ids` : "Copied id", cx);
   }
 
   prOf(entry) {
@@ -640,7 +647,7 @@ export default class Missions extends View {
   }
 
   evidenceOf(entry) {
-    if (entry?.kind === "slice") return { path: `${entry.path}/PROGRESS.md` };
+    if (entry?.kind === "slice" || entry?.kind === "mission") return { path: `${entry.path}/PROGRESS.md` };
     const ref = (entry?.rows ?? []).map(r => r.evidenceRef).find(Boolean);
     if (!ref) return null;
     const path = ref.trim().split(/\s/)[0];
@@ -1069,16 +1076,55 @@ export default class Missions extends View {
       .when(!queue, e => e.child(this.state(this.progress[`${this.key()}\n${c.path}`], t)))
       .when(queue, e => e.child(div().line_height("17px").text_color(t.foreground).child(titleOf(c.rows[0]))))
       .when(related.length > 0, e => e.child(v_flex().gap(3).pt(6).border_t(1).border_color(t.border)
-        .children(related.slice(0, 8).map(r => h_flex().gap(6).items_center().text_size(11)
-          .child(div().flex_none().text_color(r.kind === "gate" || r.kind === "ask" ? t.blocked : WORKING.includes(r.state) ? t.working : t.dim)
-            .child(r.state === "blocked" && r.on ? `on ${r.on}` : r.state))
-          .child(div().flex_none().text_color(t.muted).child(seatName(r.destinationSession)))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(titleOf(r)))))))
+        .children(related.slice(0, 8).map(r => this.rowLine(r, t)))))
       .when(!queue, e => e.child(div().text_size(10).text_color(t.dim).truncate().child(c.path.replace(/^\/(Users|home)\/[^/]+/, "~"))))
       .child(this.actions(c, t));
   }
 
   // Current state as short lines; the date and author follow, dim.
+  // One line under an open card: a state, who holds it, and what it is.
+  line(state, color, who, text, t) {
+    return h_flex().gap(6).items_center().text_size(11)
+      .child(div().flex_none().text_color(color).child(state))
+      .when(Boolean(who), e => e.child(div().flex_none().text_color(t.muted).child(who)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(text));
+  }
+
+  rowLine(r, t) {
+    const color = r.kind === "gate" || r.kind === "ask" ? t.blocked : WORKING.includes(r.state) ? t.working : t.dim;
+    return this.line(r.state === "blocked" && r.on ? `on ${r.on}` : r.state, color, seatName(r.destinationSession), titleOf(r), t);
+  }
+
+  // An "All missions" row. It reads like plain text at rest (its 1px border and py(1)
+  // keep the old spacing) and opens like any other row.
+  missionRow(m, t, colors) {
+    return this.frame(m.key, t, v_flex()
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)))
+      .when(this.open === m.key, e => e.child(this.missionDetail(m, t, colors))))
+      .pl(TEXT_X - INSET - 1).pr(PAD - 1).py(1);
+  }
+
+  missionDetail(m, t, colors) {
+    const slices = m.slices.slice().sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage) || a.name.localeCompare(b.name));
+    const unlisted = m.total - slices.length;
+    const block = (label, lines, more) => v_flex().gap(3).pt(6).border_t(1).border_color(t.border)
+      .child(div().text_size(10).text_color(t.dim).child(label))
+      .children(lines)
+      .when(Boolean(more), e => e.child(div().text_size(11).text_color(t.dim).child(more)));
+    return v_flex().pt(6).pb(10).gap(8).text_size(12)
+      .child(this.state(this.progress[`${this.key()}\n${m.path}`], t))
+      .child(block(m.total ? "Slices" : "No slices",
+        slices.slice(0, MISSION_LINES).map(s => this.line(s.status, colors[s.stage], null, short(s.name), t)),
+        [slices.length > MISSION_LINES ? `${slices.length - MISSION_LINES} more` : null, unlisted > 0 ? `${unlisted} closed or not listed` : null].filter(Boolean).join(" · ")))
+      .child(block(m.work.length ? "Open work" : "No open work",
+        m.work.slice(0, MISSION_LINES).map(r => this.rowLine(r, t)),
+        m.work.length > MISSION_LINES ? `${m.work.length - MISSION_LINES} more` : ""))
+      .child(div().text_size(10).text_color(t.dim).truncate().child(m.path.replace(/^\/(Users|home)\/[^/]+/, "~")))
+      .child(this.actions(m, t));
+  }
+
   state(p, t) {
     if (p === undefined) return div().text_color(t.dim).child("Reading PROGRESS.md…");
     if (!p || !p.lines.length) return div().text_color(t.dim).child("No current state in PROGRESS.md");
@@ -1102,7 +1148,7 @@ export default class Missions extends View {
     return h_flex().pt(2).gap(4).flex_wrap()
       .when(answerable && this.answer?.key !== entry.key, e => e.child(this.button("act-answer", "Answer", "a", t, cx => this.startAnswer(entry, cx), { primary: true })))
       .when(Boolean(this.seatOf(entry)), e => e.child(this.button("act-seat", "Go to seat", "g", t, cx => this.goToSeat(entry, cx))))
-      .child(this.button("act-copy", entry.kind === "slice" ? "Copy name" : "Copy id", "c", t, cx => this.copyId(entry, cx)))
+      .child(this.button("act-copy", entry.kind === "slice" || entry.kind === "mission" ? "Copy name" : "Copy id", "c", t, cx => this.copyId(entry, cx)))
       .when(Boolean(this.prOf(entry)), e => e.child(this.button("act-pr", "Open PR", "p", t, cx => this.openPr(entry, cx))))
       .when(Boolean(ev), e => e.child(this.button("act-evidence", ev?.url ? "Open evidence" : "Evidence", "e", t, cx => this.openEvidence(entry, cx))));
   }
@@ -1300,9 +1346,14 @@ export default class Missions extends View {
     if (missions.length) {
       const head = { id: "missions-sec-missions", label: "All missions", count: missions.length, preview: missions.slice(0, 4).map(m => m.name).join(", ") };
       if (this.header(list, { kind: "section", key: "section:missions", sec: "missions" }, head, t))
-        for (const m of missions) list.push(h_flex().flex_none().pl(TEXT_X).pr(PAD + INSET).py(2).gap(8).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)));
+        for (const m of missions) {
+          const slices = data.slices.filter(x => x.kind === "slice" && x.mission === m.name);
+          const tagged = data.rows.filter(r => r.missions.includes(m.name));
+          const work = [...new Set([...tagged, ...slices.flatMap(x => x.rows)])];
+          const entry = { ...m, kind: "mission", key: `mission:${m.path}`, slices, work };
+          this.place[entry.key] = ["missions", null];
+          this.add(list, entry.key, entry, this.missionRow(entry, t, c));
+        }
     }
     list.push(div().h(10).flex_none());
     return { list, total };
