@@ -91,8 +91,6 @@ for m in panel-tabs missions team panel-keys; do herdr-app check ~/.config/herdr
 
 **Settings for your machines.** The look and keys are in [`settings/look.json`](settings/look.json). Nothing about your machines is: if `rig` is on a remote machine at an unusual path, or you want Answer or dated spec files, copy what you need from its `examples` into the `missions` and `team` blocks of `~/.config/herdr-app/layouts/rig-panels.json` (see [Settings](#settings)).
 
-**What's missing until OpenRig releases.** These steps don't change OpenRig's Rig view. Its new look (rounded cards named after the rig, the view strip in the tab row, matching gaps and the soft grey outline on the focused card) is on the [`danny/herdr-rig-view-new-look`](https://github.com/dannykeane/openrig/tree/danny/herdr-rig-view-new-look) branch and in no release. There is no tested safe way to get it early: running an unreleased build would replace the OpenRig your agents are running on. Until then a Rig view looks the way your installed OpenRig draws it.
-
 **Undo.** `herdr-app do layout.switch '{"name":"main"}'` goes back to Herdr's own layout. To put every setting back, quit Herdr, then:
 
 ```sh
