@@ -76,3 +76,21 @@ test("a refresh lists every mission on the machine, including one with no slices
     ["shipped-only", "2 shipped"],
   ]);
 });
+
+test("the mission list still shows when the first load gets nothing else", async () => {
+  globalThis.rig = async (argv) => {
+    const out = answers[argv.slice(1).join(" ")];
+    if (argv.slice(1).join(" ") !== "scope mission ls --json") return { code: 1, stdout: "", stderr: "daemon unreachable" };
+    return { code: 0, stderr: "", stdout: JSON.stringify(out) };
+  };
+  const panel = { seq: {}, cache: {}, argv: () => ["rig"], person: () => null, stalePaths: async () => null, reread() {} };
+  let done;
+  const cx = { spawn: (run) => { done = run(cx); }, notify() {} };
+  Missions.prototype.refresh.call(panel, cx);
+  await done;
+
+  const data = panel.cache.local;
+  assert.equal(data.loaded, true, "render() shows only the error when nothing loaded");
+  assert.equal(data.missions.length, 3);
+  assert.match(data.error, /daemon unreachable/);
+});

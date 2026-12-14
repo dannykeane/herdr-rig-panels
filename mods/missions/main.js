@@ -529,7 +529,7 @@ export default class Missions extends View {
         const last = this.cache[k];
         const raw = got.map((r, i) => r.status === "fulfilled" ? r.value : last?.raw?.[i]);
         const failed = got.filter(r => r.status === "rejected").map(r => r.reason?.message ?? String(r.reason));
-        const loaded = Boolean(raw[0] || raw[1]);
+        const loaded = raw.some(Boolean);
         this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person(), missions: raw[2] }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
           okAt: failed.length ? last?.okAt ?? null : at, error: failed.length ? failed.join(" · ") : null };
         if (got[0].status === "fulfilled") this.reread(k, machine, cx);
