@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, theme, window, props, settings, checking } from "herdr";
 import { Buffer } from "buffer";
-import { where, focusSeat, shown, parse, lastLine, clip, home, ago, shell, seatName, actionButton, fileOverlay } from "./kit.js";
+import { where, focusSeat, shown, parse, lastLine, clip, home, ago, shell, seatName, actionButton, fileOverlay, onPath } from "./kit.js";
 
 // Derived from Herdr.app's shipped `changes` mod 0.1.18 (Apache License 2.0;
 // LICENSE in Herdr.app/Contents/Resources) and changed throughout.
@@ -505,7 +505,7 @@ export default class Team extends View {
   ticket(name) { return (this.seq[name] = (this.seq[name] ?? 0) + 1); }
 
   async rig(h, args, timeout = 30000) {
-    const r = await exec(h.argv[0], [...h.argv.slice(1), ...args], { on: h.machine, timeout });
+    const r = await exec(...onPath([...h.argv, ...args]), { on: h.machine, timeout });
     if (r.code !== 0) throw new Error(lastLine(r.stderr || r.stdout) || `exit ${r.code}`);
     return parse(r.stdout);
   }
@@ -513,7 +513,7 @@ export default class Team extends View {
   // This machine's own daemon, as its rig binary configures it.
   async daemonUrl(h) {
     const get = async (key) => {
-      const r = await exec(h.argv[0], [...h.argv.slice(1), "config", "get", key], { on: h.machine, timeout: 15000 });
+      const r = await exec(...onPath([...h.argv, "config", "get", key]), { on: h.machine, timeout: 15000 });
       if (r.code !== 0) throw new Error(lastLine(r.stderr || r.stdout) || `exit ${r.code}`);
       return lastLine(r.stdout).trim();
     };
@@ -1039,13 +1039,16 @@ export default class Team extends View {
       : !ps ? "Loading the team…"
       : !rows.length ? `No seats in a rig named ${h.rig} on ${h.machine ?? "this computer"}` : null;
     const list = !empty ? this.body(rows, spec, t) : [];
-    return v_flex().id("team").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
+    const bare = props()?.bare === true;
+    return v_flex().id("team").size_full().min_h(0).overflow_hidden()
+      .when(!bare, e => e.rounded(10).bg(t.background).border_1().border_color(t.border))
       .text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx))
-      .child(h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().h(bare ? 32 : 36).flex_none().px(10).gap(6).items_center()
+        .when(!bare, e => e.border_b(1).border_color(t.border))
         .child(div().flex_none().min_w(0).max_w(140).truncate().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted)
           .child(h.machine ?? "This computer"))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(13).child(h.rig ?? ""))
+        .child(div().flex_1().min_w(0).truncate().when(bare, e => e.font_medium().text_size(12.5)).when(!bare, e => e.font_semibold().text_size(13)).child(h.rig ?? ""))
         .child(div().flex_none().text_size(11).text_color(this.flash ? t.muted : t.dim).child(this.flash?.text ?? status)))
       .when(Boolean(ps?.error) && !failed, e => e.child(div().flex_none().px(14).py(4).border_b(1).border_color(t.border).text_size(11).text_color(t.ansi1).truncate()
         .child(`Couldn't refresh · ${ps.error}`)))

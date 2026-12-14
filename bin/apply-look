@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Apply settings/look.json to Herdr.app.
+
+Usage: apply-look [settings.json]     (HERDR_APP_HOME picks another Herdr home)
+
+Makes your own layout from Herdr's `main`, adds Review, Missions and Team to its side panel and tab row, and adds
+their keys. It checks everything before writing, backs up the files it edits, and stops without changing anything if
+a layout or mod it would create is already there.
+"""
+import json
+import os
+import shutil
+import sys
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+HOME = os.path.expanduser(os.environ.get("HERDR_APP_HOME") or "~/.config/herdr-app")
+BUTTONS = (("review", "Review"), ("missions", "Missions"), ("team", "Team"))
+
+
+def stop(message):
+    sys.exit(f"apply-look: {message}\nNothing was changed.")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def read_json(path, default=None):
+    """A JSON object from `path`; `default` if the file is absent and one is given."""
+    if default is not None and not os.path.exists(path):
+        return default
+    try:
+        value = json.loads(read(path))
+    except (OSError, ValueError) as error:
+        stop(f"cannot read {path}: {error}")
+    if not isinstance(value, dict):
+        stop(f"{path} is not a JSON object.")
+    return value
+
+
+def find(node, ident):
+    if node.get("id") == ident:
+        return node
+    for child in node.get("children", []):
+        hit = find(child, ident)
+        if hit:
+            return hit
+    return None
+
+
+def swap(code, old, new):
+    if code.count(old) != 1:
+        stop("this Herdr version draws its tab row differently (written against 0.1.21).")
+    return code.replace(old, new)
+
+
+def tab_row_code():
+    """Herdr's `sheet-tabs` with a button for each panel, renamed to `panel-tabs`."""
+    code = read(f"{HOME}/mods/sheet-tabs/main.js")
+    code = swap(code, 'const enabled = shared("workspace.panels") ?? ["files", "changes"];',
+                'const extra = ["review", "missions", "team"].filter(id => findNode(root, id));\n'
+                '    const enabled = [...(shared("workspace.panels") ?? ["files", "changes"]), ...extra];')
+    code = swap(code, '(enabled.includes("changes") ? 86 : 0);',
+                '(enabled.includes("changes") ? 86 : 0)\n'
+                '      + (extra.includes("review") ? 80 : 0) + (extra.includes("missions") ? 92 : 0)'
+                ' + (extra.includes("team") ? 68 : 0);')
+    code = swap(code, 'enabled.filter(panel => panel === "files" || panel === "changes").length * 32;',
+                '(enabled.filter(panel => panel === "files" || panel === "changes").length + extra.length) * 32;')
+    changes = ('.when(panelIcons && enabled.includes("changes"), el => el.child('
+               'panelButton("changes", "Changes", "mods/changes/changes.svg")))')
+    added = "".join(f'\n        .when(panelIcons && extra.includes("{ident}"), el => el.child('
+                    f'panelButton("{ident}", "{label}", "mods/{ident}/{ident}.svg")))' for ident, label in BUTTONS)
+    code = swap(code, changes, changes + added)
+    return code.replace("mods/sheet-tabs/", "mods/panel-tabs/").replace('mod: "sheet-tabs"', 'mod: "panel-tabs"')
+
+
+def main():
+    # Everything is read and built before the first write, so a problem leaves nothing half installed.
+    look_path = sys.argv[1] if len(sys.argv) > 1 else f"{REPO}/settings/look.json"
+    look = read_json(look_path)
+    try:
+        name, color, key_map = look["layout"], look["focus_color"], look["keys"]
+        props = {ident: look["panels"][ident] for ident in ("missions", "team")}
+    except (KeyError, TypeError) as error:
+        stop(f"{look_path} is missing {error}.")
+
+    for needed in ("layouts/main.json", "mods/sheet-tabs/main.js", "mods/sheet-tabs/mod.json", "mods/review/main.js"):
+        if not os.path.exists(f"{HOME}/{needed}"):
+            stop(f"{HOME}/{needed} is missing. Open Herdr.app once, then run this again.")
+    created = [f"layouts/{name}.json", "mods/missions", "mods/team", "mods/panel-keys", "mods/panel-tabs"]
+    taken = [rel for rel in created if os.path.lexists(f"{HOME}/{rel}")]
+    if taken:
+        stop(f"already there, and not overwritten: {', '.join(taken)} (in {HOME}).")
+
+    keys_path = f"{HOME}/keys.json"
+    keys = read_json(keys_path, {})
+    if f"layout:{name}" in keys:
+        stop(f'keys.json already has a "layout:{name}" section.')
+    settings_path = f"{HOME}/settings.json"
+    settings = read_json(settings_path, {})
+
+    layout = read_json(f"{HOME}/layouts/main.json")
+    body, bottom, tabs, pane_block = (find(layout, i) for i in ("panel-body", "work-bottom", "tabs", "main"))
+    pane = ((pane_block or {}).get("content") or {}).get("pane") or {}
+    if not (body and bottom is not None and tabs and "focus" in pane):
+        stop("this Herdr version lays out `main` differently (written against 0.1.21).")
+    pane["focus"]["color"] = color
+    body["children"].append({"id": "review", "type": "block",
+                             "content": {"mod": "review", "props": {"bare": True}}})
+    for ident in ("missions", "team"):
+        body["children"].append({"id": ident, "type": "block",
+                                 "content": {"mod": ident, "props": props[ident]}})
+    bottom.setdefault("children", []).append(
+        {"id": "panel-keys", "type": "block", "size": {"px": 0}, "content": {"mod": "panel-keys"}})
+    tabs["content"]["mod"] = "panel-tabs"
+    code = tab_row_code()
+    mod = read_json(f"{HOME}/mods/sheet-tabs/mod.json")
+    mod["cloned_from"] = {"name": "sheet-tabs"}
+
+    backup = f"{HOME}/backups/apply-look-{time.strftime('%Y%m%d-%H%M%S')}"
+    os.makedirs(backup)
+    for path in (keys_path, settings_path):
+        if os.path.exists(path):
+            shutil.copy2(path, backup)
+
+    for ident in ("missions", "team", "panel-keys"):
+        shutil.copytree(f"{REPO}/mods/{ident}", f"{HOME}/mods/{ident}")
+    for ident in ("missions", "team"):
+        shutil.copy(f"{REPO}/settings/icons/{ident}.svg", f"{HOME}/mods/{ident}/")
+    shutil.copytree(f"{HOME}/mods/sheet-tabs", f"{HOME}/mods/panel-tabs")
+    write(f"{HOME}/mods/panel-tabs/main.js", code)
+    write(f"{HOME}/mods/panel-tabs/mod.json", json.dumps(mod, indent=2) + "\n")
+    write(f"{HOME}/layouts/{name}.json", json.dumps(layout, indent=2) + "\n")
+    keys[f"layout:{name}"] = key_map
+    write(keys_path, json.dumps(keys, indent=2) + "\n")
+    if "font_size" in look and "font_size" not in settings:
+        settings["font_size"] = look["font_size"]
+        write(settings_path, json.dumps(settings, indent=2) + "\n")
+
+    print(f"Applied. Backup of your settings: {backup}")
+    print(f"Show it: herdr-app do layout.switch '{{\"name\":\"{name}\"}}'")
+
+
+if __name__ == "__main__":
+    main()

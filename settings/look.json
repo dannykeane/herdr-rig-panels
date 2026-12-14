@@ -1,0 +1,30 @@
+{
+  "layout": "rig-panels",
+  "focus_color": "input",
+  "font_size": 12,
+  "keys": {
+    "cmd-shift-r": "panel-keys.review",
+    "cmd-shift-m": "panel-keys.missions",
+    "cmd-shift-t": "panel-keys.team"
+  },
+  "panels": {
+    "missions": { "bare": true },
+    "team": { "bare": true }
+  },
+  "examples": {
+    "comment": "Nothing under 'examples' is applied. Machine-specific values: replace every <...> and copy what you need into 'panels'.",
+    "missions": {
+      "rig": { "local": ["rig"], "<herdr-machine-name>": ["</path/to/rig>"] },
+      "person": {
+        "name": "<your name>",
+        "identity": "<you>@external",
+        "tokens": ["<you>"],
+        "key": { "local": ["</path/to/herdr-rig-panels/bin/rig-person>"] }
+      }
+    },
+    "team": {
+      "rig": { "local": ["rig"], "<herdr-machine-name>": ["</path/to/rig>"] },
+      "specRoots": ["<folder that holds your rig specs>/<rig>"]
+    }
+  }
+}

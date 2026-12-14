@@ -2,7 +2,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Input, InputState, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, theme, window, props, settings, appHome, checking, nextCommand } from "herdr";
 import { exists, mkdir, writeFile } from "fs/promises";
-import { where, focusSeat, shown, parse, clip, home, ago, shell, seatName, actionButton, fileOverlay } from "./kit.js";
+import { where, focusSeat, shown, parse, clip, home, ago, shell, seatName, actionButton, fileOverlay, onPath } from "./kit.js";
 import { Buffer } from "buffer";
 
 // Derived from Herdr.app's shipped `changes` mod 0.1.18 (Apache License 2.0;
@@ -14,6 +14,9 @@ import { Buffer } from "buffer";
 //     One flat list, newest first, answered last; each line names its project.
 //   In flight: active slices and work chains, grouped by mission.
 //   Waiting on outside, Parked, Done: one line each until opened.
+//   All missions: every mission on the machine with its slice counts, including
+//     those with no slices or nothing running (`rig scope mission ls`). A
+//     mission opens like a slice: PROGRESS.md, then its slices and open work.
 // Every section folds on Enter or a click, and below Needs you so does each project
 // in a section that spans several; folds stay across reloads. Option-Enter on a section
 // header takes its projects along. [ and ] (the header's far-right button, and the
@@ -52,8 +55,8 @@ const QUEUE_CLOSED = ["done", "closed", "resolved", "cancelled", "canceled", "su
 const WORKING = ["in-progress", "in_progress", "claimed", "active"];
 const LOOSE = "Loose work";
 // Sections open until folded; the quiet ones start folded. Folded project headers kept, at most.
-const OPEN = { you: true, held: false, flight: true, outside: false, parked: false, done: false };
-const FOLDS_KEPT = 200;
+const OPEN = { you: true, held: false, flight: true, outside: false, parked: false, done: false, missions: true };
+const FOLDS_KEPT = 200, MISSION_LINES = 8;
 
 // Entries by project, projects in the order their first entry comes.
 function byProject(entries, missionOf) {
@@ -233,7 +236,19 @@ const onWords = (on, who) => !on ? null : who.seat(on) ? "you" : GATE.test(on) ?
 // one item; a row blocked on another row is held behind the row its chain
 // ends at. Slices in a done status take no rows, so open work tagged to a
 // finished slice still shows as loose work.
-function classify(sliceOut, queueOut, { stale = null, person = null } = {}) {
+// Every mission the machine has, from `scope mission ls`: the sections above are built
+// from slices and queue rows, so one with neither shows only here.
+function missionList(missionOut) {
+  return (missionOut?.missions ?? []).map(m => ({
+    name: m.name,
+    path: m.path,
+    total: m.activeSliceCount + m.shippedSliceCount + m.closedSliceCount,
+    counts: [[m.activeSliceCount, "open"], [m.shippedSliceCount, "shipped"], [m.closedSliceCount, "closed"]]
+      .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`).join(" · ") || "no slices",
+  })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function classify(sliceOut, queueOut, { stale = null, person = null, missions = null } = {}) {
   const who = personMatch(person);
   const listed = Array.isArray(queueOut) ? queueOut : queueOut?.items ?? [];
   const closed = new Set(listed.filter(r => QUEUE_CLOSED.includes(r.state)).map(r => r.qitemId));
@@ -334,7 +349,7 @@ function classify(sliceOut, queueOut, { stale = null, person = null } = {}) {
   const flight = [...groups.entries()].map(([mission, cards]) => ({ mission, cards: cards.sort((a, b) => rank(a) - rank(b)) }))
     .sort((a, b) => (a.mission === LOOSE) - (b.mission === LOOSE) || doing(b) - doing(a) || a.mission.localeCompare(b.mission));
   const byName = (a, b) => a.mission.localeCompare(b.mission) || a.name.localeCompare(b.name);
-  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), rows };
+  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), missions: missionList(missions), rows };
 }
 
 // The commands an answer runs, one argv each. Nothing to run without words or a choice.
@@ -414,6 +429,11 @@ function noDirectReason(item, direct, text, choices) {
   return "Type something first";
 }
 
+// The list's columns, left to right: fold triangle, dot, text. Headers and items share
+// them; a header starts INSET + its 1px border + PAD in.
+const INSET = 6, PAD = 8, SLOT = 7, GAP = 7, STEP = SLOT + GAP;
+const TEXT_X = INSET + 1 + PAD + 2 * STEP;
+
 export default class Missions extends View {
   init(_props, cx) {
     // cache[machine]: the inbox, its raw [slices, queue], stale PROGRESS paths,
@@ -490,7 +510,7 @@ export default class Missions extends View {
     this.loading = k;
     cx.spawn(async (cx) => {
       const rig = async (args) => {
-        const r = await exec(argv[0], [...argv.slice(1), ...args], { on: machine, timeout: 30000 });
+        const r = await exec(...onPath([...argv, ...args]), { on: machine, timeout: 30000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n").pop() || `exit ${r.code}`);
         return parse(r.stdout);
       };
@@ -504,7 +524,7 @@ export default class Missions extends View {
           if (last?.raw?.[1] && last.sig === sig && at - (last.fullAt ?? 0) < FULL_EVERY_MS) return { value: last.raw[1], sig, fullAt: last.fullAt };
           return { value: await rig(["queue", "list", "--all-rigs", "--json", "--full", "--limit", "500"]), sig, fullAt: Date.now() };
         };
-        const got = await Promise.allSettled([rig(["scope", "slice", "ls", "--state", "all", "--json"]), queue()]);
+        const got = await Promise.allSettled([rig(["scope", "slice", "ls", "--state", "all", "--json"]), queue(), rig(["scope", "mission", "ls", "--json"])]);
         const q = got[1].status === "fulfilled" ? got[1].value : null;
         if (q) got[1] = { status: "fulfilled", value: q.value };
         let stale = this.cache[k]?.stale ?? null, staleAt = this.cache[k]?.staleAt ?? 0;
@@ -517,8 +537,8 @@ export default class Missions extends View {
         const last = this.cache[k];
         const raw = got.map((r, i) => r.status === "fulfilled" ? r.value : last?.raw?.[i]);
         const failed = got.filter(r => r.status === "rejected").map(r => r.reason?.message ?? String(r.reason));
-        const loaded = Boolean(raw[0] || raw[1]);
-        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person() }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
+        const loaded = raw.some(Boolean);
+        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person(), missions: raw[2] }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
           okAt: failed.length ? last?.okAt ?? null : at, error: failed.length ? failed.join(" · ") : null };
         if (got[0].status === "fulfilled") this.reread(k, machine, cx);
       } catch (e) {
@@ -543,8 +563,8 @@ export default class Missions extends View {
 
   // The open card's PROGRESS.md, read again; an unreadable file keeps what was read before.
   reread(k, on, cx) {
-    const s = this.sliceFor(this.items.get(this.open)) ?? this.cache[k]?.slices.find(s => s.path === this.open && s.kind === "slice");
-    if (s) this.readProgress(k, on, s.path, cx);
+    const path = this.progressDir(this.items.get(this.open)) ?? this.cache[k]?.slices.find(s => s.path === this.open && s.kind === "slice")?.path;
+    if (path) this.readProgress(k, on, path, cx);
   }
 
   readProgress(k, on, path, cx) {
@@ -558,6 +578,9 @@ export default class Missions extends View {
 
   sliceFor(entry) { return entry?.kind === "slice" ? entry : entry?.slice ?? null; }
 
+  // The folder whose PROGRESS.md an entry shows: a mission's own, else its slice's.
+  progressDir(entry) { return entry?.kind === "mission" ? entry.path : this.sliceFor(entry)?.path ?? null; }
+
   // Opens or closes a card (or a needs-you item). Clicks and keys only reach shown cards;
   // a caller opening a folded one (a test, a demo) unfolds its section and project.
   toggle(entry, cx) {
@@ -570,8 +593,8 @@ export default class Missions extends View {
         if (sec) this.sec[sec] = true;
         this.folded.delete(group); this.save();
       }
-      const s = this.sliceFor(this.items.get(key) ?? entry);
-      if (s && !(`${k}\n${s.path}` in this.progress)) this.readProgress(k, where().machine, s.path, cx);
+      const path = this.progressDir(this.items.get(key) ?? entry);
+      if (path && !(`${k}\n${path}` in this.progress)) this.readProgress(k, where().machine, path, cx);
     }
     cx.notify();
   }
@@ -601,10 +624,11 @@ export default class Missions extends View {
   }
 
   copyId(entry, cx) {
-    const text = entry.kind === "slice" ? entry.name : (entry.rows ?? []).map(r => r.qitemId).join("\n");
+    const named = entry.kind === "slice" || entry.kind === "mission";
+    const text = named ? entry.name : (entry.rows ?? []).map(r => r.qitemId).join("\n");
     if (!text) return;
     cx.write_to_clipboard(text);
-    this.say(entry.kind === "slice" ? "Copied slice name" : entry.rows.length > 1 ? `Copied ${entry.rows.length} ids` : "Copied id", cx);
+    this.say(named ? `Copied ${entry.kind} name` : entry.rows.length > 1 ? `Copied ${entry.rows.length} ids` : "Copied id", cx);
   }
 
   prOf(entry) {
@@ -623,7 +647,7 @@ export default class Missions extends View {
   }
 
   evidenceOf(entry) {
-    if (entry?.kind === "slice") return { path: `${entry.path}/PROGRESS.md` };
+    if (entry?.kind === "slice" || entry?.kind === "mission") return { path: `${entry.path}/PROGRESS.md` };
     const ref = (entry?.rows ?? []).map(r => r.evidenceRef).find(Boolean);
     if (!ref) return null;
     const path = ref.trim().split(/\s/)[0];
@@ -833,7 +857,7 @@ export default class Missions extends View {
     cx.spawn(async (cx) => {
       const outs = [];
       for (const argv of a.plan) {
-        const r = await exec(argv[0], argv.slice(1), { on: a.on, timeout: 30000 }).catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
+        const r = await exec(...onPath(argv), { on: a.on, timeout: 30000 }).catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
         outs.push(r);
         if (r.code !== 0) break;
       }
@@ -963,8 +987,9 @@ export default class Missions extends View {
   }
 
   frame(key, t, node) {
+    // One slot in from a header's padding, so an item's dot sits under the header's.
     const open = this.open === key, sel = this.sel === key;
-    return node.id(`missions-item-${key}`).flex_none().mx(6).px(8).py(4).rounded(7).cursor_pointer()
+    return node.id(`missions-item-${key}`).flex_none().mx(INSET).pl(PAD + STEP).pr(PAD).py(4).rounded(7).cursor_pointer()
       .border_1().border_color(sel && !open ? t.border : t.background)
       .when(open, e => e.bg(t.selected)).hover(st => st.bg(open ? t.selected : t.hover))
       .on_click((_e, cx) => { this.handle.focus(); const entry = this.items.get(key); if (entry) this.toggle(entry, cx); });
@@ -972,15 +997,20 @@ export default class Missions extends View {
 
   // Titles wrap instead of truncating; the right column holds the wait or seat.
   head(dot, title, right, t) {
-    return h_flex().w_full().gap(7).items_start()
-      .child(div().mt(6).w(7).flex_none().child(dot))
+    return h_flex().w_full().gap(GAP).items_start()
+      .child(this.slot(dot).mt(6))
       .child(div().flex_1().min_w(0).line_height("18px").child(title))
       .when(Boolean(right), e => e.child(div().flex_none().mt(1).max_w(110).truncate().text_size(11).text_color(t.dim).child(right)));
   }
 
   sub(parts, t) {
     const text = parts.filter(Boolean).join(" · ");
-    return text ? div().pl(14).text_size(11).text_color(t.dim).truncate().child(text) : null;
+    return text ? div().pl(STEP).text_size(11).text_color(t.dim).truncate().child(text) : null;
+  }
+
+  // The dot column, in headers and items alike; empty in a header without a dot.
+  slot(dot) {
+    return div().w(SLOT).flex_none().flex().justify_center().when(Boolean(dot), e => e.child(dot));
   }
 
   dot(color, hollow) {
@@ -1009,7 +1039,7 @@ export default class Missions extends View {
   itemDetail(item, t) {
     const r = item.rows[0], s = item.slice;
     const holders = [...new Set(item.holding.map(h => seatName(h.destinationSession)))];
-    return v_flex().pl(14).pt(6).pb(10).gap(6).text_size(12)
+    return v_flex().pl(STEP).pt(6).pb(10).gap(6).text_size(12)
       .when(Boolean(r.humanDetail), e => e.child(div().line_height("17px").text_color(t.foreground).child(clip(shorten(r.humanDetail), 600))))
       .when(item.rows.length > 1, e => e.child(v_flex().gap(2).children(item.rows.slice(0, ROWS_SHOWN).map(x =>
         div().text_size(11).text_color(t.muted).truncate().child(`${seatName(x.destinationSession)} · ${titleOf(x)}`)))
@@ -1042,20 +1072,59 @@ export default class Missions extends View {
 
   cardDetail(c, t) {
     const queue = c.kind === "queue", related = [...(queue ? [] : c.rows), ...(c.behind ?? [])];
-    return v_flex().pl(14).pt(6).pb(10).gap(8).text_size(12)
+    return v_flex().pl(STEP).pt(6).pb(10).gap(8).text_size(12)
       .when(!queue, e => e.child(this.state(this.progress[`${this.key()}\n${c.path}`], t)))
       .when(queue, e => e.child(div().line_height("17px").text_color(t.foreground).child(titleOf(c.rows[0]))))
       .when(related.length > 0, e => e.child(v_flex().gap(3).pt(6).border_t(1).border_color(t.border)
-        .children(related.slice(0, 8).map(r => h_flex().gap(6).items_center().text_size(11)
-          .child(div().flex_none().text_color(r.kind === "gate" || r.kind === "ask" ? t.blocked : WORKING.includes(r.state) ? t.working : t.dim)
-            .child(r.state === "blocked" && r.on ? `on ${r.on}` : r.state))
-          .child(div().flex_none().text_color(t.muted).child(seatName(r.destinationSession)))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(titleOf(r)))))))
+        .children(related.slice(0, 8).map(r => this.rowLine(r, t)))))
       .when(!queue, e => e.child(div().text_size(10).text_color(t.dim).truncate().child(c.path.replace(/^\/(Users|home)\/[^/]+/, "~"))))
       .child(this.actions(c, t));
   }
 
   // Current state as short lines; the date and author follow, dim.
+  // One line under an open card: a state, who holds it, and what it is.
+  line(state, color, who, text, t) {
+    return h_flex().gap(6).items_center().text_size(11)
+      .child(div().flex_none().text_color(color).child(state))
+      .when(Boolean(who), e => e.child(div().flex_none().text_color(t.muted).child(who)))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(text));
+  }
+
+  rowLine(r, t) {
+    const color = r.kind === "gate" || r.kind === "ask" ? t.blocked : WORKING.includes(r.state) ? t.working : t.dim;
+    return this.line(r.state === "blocked" && r.on ? `on ${r.on}` : r.state, color, seatName(r.destinationSession), titleOf(r), t);
+  }
+
+  // An "All missions" row. It reads like plain text at rest (its 1px border and py(1)
+  // keep the old spacing) and opens like any other row.
+  missionRow(m, t, colors) {
+    return this.frame(m.key, t, v_flex()
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)))
+      .when(this.open === m.key, e => e.child(this.missionDetail(m, t, colors))))
+      .pl(TEXT_X - INSET - 1).pr(PAD - 1).py(1);
+  }
+
+  missionDetail(m, t, colors) {
+    const slices = m.slices.slice().sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage) || a.name.localeCompare(b.name));
+    const unlisted = m.total - slices.length;
+    const block = (label, lines, more) => v_flex().gap(3).pt(6).border_t(1).border_color(t.border)
+      .child(div().text_size(10).text_color(t.dim).child(label))
+      .children(lines)
+      .when(Boolean(more), e => e.child(div().text_size(11).text_color(t.dim).child(more)));
+    return v_flex().pt(6).pb(10).gap(8).text_size(12)
+      .child(this.state(this.progress[`${this.key()}\n${m.path}`], t))
+      .child(block(m.total ? "Slices" : "No slices",
+        slices.slice(0, MISSION_LINES).map(s => this.line(s.status, colors[s.stage], null, short(s.name), t)),
+        [slices.length > MISSION_LINES ? `${slices.length - MISSION_LINES} more` : null, unlisted > 0 ? `${unlisted} closed or not listed` : null].filter(Boolean).join(" · ")))
+      .child(block(m.work.length ? "Open work" : "No open work",
+        m.work.slice(0, MISSION_LINES).map(r => this.rowLine(r, t)),
+        m.work.length > MISSION_LINES ? `${m.work.length - MISSION_LINES} more` : ""))
+      .child(div().text_size(10).text_color(t.dim).truncate().child(m.path.replace(/^\/(Users|home)\/[^/]+/, "~")))
+      .child(this.actions(m, t));
+  }
+
   state(p, t) {
     if (p === undefined) return div().text_color(t.dim).child("Reading PROGRESS.md…");
     if (!p || !p.lines.length) return div().text_color(t.dim).child("No current state in PROGRESS.md");
@@ -1079,7 +1148,7 @@ export default class Missions extends View {
     return h_flex().pt(2).gap(4).flex_wrap()
       .when(answerable && this.answer?.key !== entry.key, e => e.child(this.button("act-answer", "Answer", "a", t, cx => this.startAnswer(entry, cx), { primary: true })))
       .when(Boolean(this.seatOf(entry)), e => e.child(this.button("act-seat", "Go to seat", "g", t, cx => this.goToSeat(entry, cx))))
-      .child(this.button("act-copy", entry.kind === "slice" ? "Copy name" : "Copy id", "c", t, cx => this.copyId(entry, cx)))
+      .child(this.button("act-copy", entry.kind === "slice" || entry.kind === "mission" ? "Copy name" : "Copy id", "c", t, cx => this.copyId(entry, cx)))
       .when(Boolean(this.prOf(entry)), e => e.child(this.button("act-pr", "Open PR", "p", t, cx => this.openPr(entry, cx))))
       .when(Boolean(ev), e => e.child(this.button("act-evidence", ev?.url ? "Open evidence" : "Evidence", "e", t, cx => this.openEvidence(entry, cx))));
   }
@@ -1190,15 +1259,15 @@ export default class Missions extends View {
 
   // An empty Needs you or In flight: a heading that can't fold, and a quiet line.
   heading(label, t) {
-    return h_flex().h(28).flex_none().mx(6).px(8).mt(6).gap(7).items_center()
-      .child(div().w(7).flex_none())
-      .child(div().w(7).flex_none().child(this.dot(t.border)))
+    return h_flex().h(28).flex_none().mx(INSET).px(PAD).mt(6).gap(GAP).items_center().border_1().border_color(t.background)
+      .child(this.slot())
+      .child(this.slot(this.dot(t.border)))
       .child(div().font_semibold().text_size(12).child(label))
       .child(div().text_size(11).text_color(t.dim).child("0"));
   }
 
   quiet(text, t) {
-    return div().flex_none().px(28).pb(4).text_size(11).text_color(t.dim).child(text);
+    return div().flex_none().pl(TEXT_X).pr(PAD + INSET).pb(4).text_size(11).text_color(t.dim).child(text);
   }
 
   // A header folds what's under it, on Enter or a click. Folded, it is one line: name,
@@ -1207,11 +1276,11 @@ export default class Missions extends View {
   header(list, entry, { id, label, count, preview, dot = null }, t) {
     const { key } = entry, group = entry.kind === "group", sel = this.sel === key;
     const open = group ? !this.folded.has(key) : this.sec[entry.sec];
-    this.add(list, key, entry, h_flex().id(id).h(group ? 24 : 28).flex_none().mx(6).px(8).mt(dot ? 6 : group ? 0 : 2)
-      .gap(7).items_center().rounded(7).cursor_pointer().border_1().border_color(sel ? t.border : t.background).hover(s => s.bg(t.hover))
+    this.add(list, key, entry, h_flex().id(id).h(group ? 24 : 28).flex_none().mx(INSET).px(PAD).mt(dot ? 6 : group ? 0 : 2)
+      .gap(GAP).items_center().rounded(7).cursor_pointer().border_1().border_color(sel ? t.border : t.background).hover(s => s.bg(t.hover))
       .on_click((_e, cx) => { this.handle.focus(); this.sel = key; this.fold(entry, cx); })
-      .child(div().w(7).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
-      .when(Boolean(dot), e => e.child(div().w(7).flex_none().child(dot)))
+      .child(div().w(SLOT).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(this.slot(dot))
       .child(div().flex_none().min_w(0).max_w(group ? 180 : 200).truncate().font_semibold().text_size(group ? 11 : 12)
         .text_color(dot ? t.foreground : t.muted).child(label))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)))
@@ -1231,7 +1300,9 @@ export default class Missions extends View {
     const you = data.you.filter(keep), held = (data.held ?? []).filter(keep), outside = data.outside.filter(keep);
     const flight = data.flight.map(g => ({ ...g, cards: g.cards.filter(keep) })).filter(g => g.cards.length);
     const parked = data.parked.filter(keep), done = data.done.filter(keep);
-    const total = you.length + held.length + outside.length + flight.length + parked.length + done.length;
+    // The mission list isn't a team's, so the rig switch leaves it out.
+    const missions = this.team ? [] : data.missions;
+    const total = you.length + held.length + outside.length + flight.length + parked.length + done.length + missions.length;
     const projectOf = (i) => i.slice?.mission ?? i.rows[0]?.missions?.[0] ?? LOOSE, missionOf = (s) => s.mission;
     for (const [sec, entries, project] of [["held", data.held ?? [], projectOf], ["flight", data.flight, missionOf],
       ["outside", data.outside, projectOf], ["parked", data.parked, missionOf], ["done", data.done, missionOf]])
@@ -1272,6 +1343,18 @@ export default class Missions extends View {
         for (const e of g.entries) this.add(list, e.key, e, s.draw(e, named ? g.mission : null));
       });
     }
+    if (missions.length) {
+      const head = { id: "missions-sec-missions", label: "All missions", count: missions.length, preview: missions.slice(0, 4).map(m => m.name).join(", ") };
+      if (this.header(list, { kind: "section", key: "section:missions", sec: "missions" }, head, t))
+        for (const m of missions) {
+          const slices = data.slices.filter(x => x.kind === "slice" && x.mission === m.name);
+          const tagged = data.rows.filter(r => r.missions.includes(m.name));
+          const work = [...new Set([...tagged, ...slices.flatMap(x => x.rows)])];
+          const entry = { ...m, kind: "mission", key: `mission:${m.path}`, slices, work };
+          this.place[entry.key] = ["missions", null];
+          this.add(list, entry.key, entry, this.missionRow(entry, t, c));
+        }
+    }
     list.push(div().h(10).flex_none());
     return { list, total };
   }
@@ -1307,21 +1390,24 @@ export default class Missions extends View {
     const nothing = Boolean(data) && !failed && !total;
     const anyOpen = this.order.some(key => key.startsWith("section:") && this.sec[this.items.get(key).sec]);
     const empty = failed ? error : !data ? "Loading missions…" : nothing && !this.team ? "No missions or open queue items on this machine" : null;
-    return v_flex().id("missions").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
+    const bare = props()?.bare === true;
+    return v_flex().id("missions").size_full().min_h(0).overflow_hidden()
+      .when(!bare, e => e.rounded(10).bg(t.background).border_1().border_color(t.border))
       .text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx)).on_key_up((e, _cx) => this.onKeyUp(e))
-      .child(h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().h(bare ? 32 : 36).flex_none().px(10).gap(6).items_center()
+        .when(!bare, e => e.border_b(1).border_color(t.border))
         .child(div().flex_none().min_w(0).max_w(140).truncate().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted)
           .child(machine ?? "This computer"))
-        .child(h_flex().flex_none().h(22).p(2).gap(2).rounded(6).bg(t.raised).children([[false, "All"], [true, rig ?? "This team"]].map(([v, label]) =>
-          div().id(`missions-scope-${v}`).h(18).px(7).flex().items_center().rounded(4).text_size(11).cursor_pointer().max_w(120).truncate()
-            .bg(this.team === v ? t.selected : t.raised).text_color(this.team === v ? t.foreground : t.muted).hover(s => s.bg(t.hover))
+        .child(h_flex().flex_none().gap(2).when(!bare, e => e.h(22).p(2).rounded(6).bg(t.raised)).children([[false, "All"], [true, rig ?? "This team"]].map(([v, label]) =>
+          div().id(`missions-scope-${v}`).h(bare ? 24 : 18).px(bare ? 9 : 7).flex().items_center().rounded(bare ? 7 : 4).text_size(bare ? 12 : 11).cursor_pointer().max_w(120).truncate()
+            .when(!bare, e => e.bg(t.raised)).when(this.team === v, e => e.bg(t.selected)).text_color(this.team === v ? t.foreground : t.muted).hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { this.team = v; this.save(); cx.notify(); }).child(label))))
         .child(div().flex_1())
         .child(div().min_w(0).truncate().text_size(11).text_color(this.flash ? t.muted : t.dim).child(this.flash?.text ?? status))
         // Collapses while any section is open, else expands.
-        .when(total > 0 && !this.overlay, e => e.child(div().id("missions-fold-all").flex_none().h(22).px(7).flex().items_center().rounded(6)
-          .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+        .when(total > 0 && !this.overlay, e => e.child(div().id("missions-fold-all").flex_none().h(22).px(7).flex().items_center().rounded(bare ? 7 : 6)
+          .when(!bare, e => e.bg(t.raised)).text_size(11).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { this.handle.focus(); this.foldAll(!anyOpen, cx); }).child(anyOpen ? "Collapse all" : "Expand all"))))
       .when(Boolean(error) && !failed, e => e.child(div().flex_none().px(14).py(4).border_b(1).border_color(t.border).text_size(11).text_color(t.ansi1).truncate()
         .child(`Couldn't refresh · ${error}`)))

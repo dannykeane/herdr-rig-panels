@@ -2,7 +2,7 @@
 
 Two side panels for [Herdr.app](https://herdr.dev) for people who run [OpenRig](https://github.com/mvschwarz/openrig) teams. This is a separate app: it isn't part of OpenRig or Herdr. It uses OpenRig's queue, slice and `rig seat` interfaces.
 
-- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done.
+- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done, then every mission on that machine.
 - **Team** shows who is on the focused space's rig, what each seat may do, and whether it runs what its files say. It's named after the space, so give a space the rig's name.
 
 Both are external mods. They're derived from Herdr.app's `changes` mod 0.1.18, and they don't receive Herdr's updates.
@@ -35,6 +35,70 @@ The mods run programs and read files outside their own folders. Read them first.
 **They write** their own saved view state. Missions also copies evidence media into `data/missions/media` under Herdr's home: images it shows as thumbnails, and any attachment you open from another machine (up to 40 MB each). It doesn't clean that folder up. Opening a file uses macOS `open`.
 
 **Changes to OpenRig:** Team makes none. Missions makes one kind, and only if you set `person.key` or `person.identity` (see below): Answer records your answer to an ask, or creates a new queue row. It shows you the exact command and runs it when you press a second time.
+
+## Set up another Mac with the same look
+
+This takes an Apple Silicon Mac from nothing to Herdr.app with Review, Missions and Team in its side panel and tab row, their keys, and the soft grey outline on the focused pane. The installer also covers Linux and Windows, and Intel Macs have no build; these steps have only been worked through for Apple Silicon.
+
+1. **Get git and Python**, if `git --version` asks you to install them:
+
+   ```sh
+   xcode-select --install
+   ```
+
+2. **Install Herdr.app.** This is the app, not the terminal program that `herdr.dev/install.sh` installs. It puts `Herdr.app` in `~/Applications` and `herdr-app` in `~/.local/bin`:
+
+   ```sh
+   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+   Add that `export` line to `~/.zshrc` to keep it. Then open Herdr once, so it writes its own layouts and mods:
+
+   ```sh
+   open ~/Applications/Herdr.app
+   ```
+
+3. **Install OpenRig**, if this Mac runs rigs or you want the panels to read one here. Follow [OpenRig's README](https://github.com/mvschwarz/openrig#readme); `rig --version` should print a version.
+
+4. **Back up Herdr's settings.** `herdr-app-before` must not exist yet:
+
+   ```sh
+   cp -R ~/.config/herdr-app ~/herdr-app-before
+   ```
+
+5. **Clone this repository** and apply the look. The `-b` matters until this branch is merged into `main`:
+
+   ```sh
+   git clone -b danny/new-look-panels https://github.com/dannykeane/herdr-rig-panels.git
+   cd herdr-rig-panels
+   bin/apply-look
+   ```
+
+   Read [Before you install](#before-you-install) first: the mods run programs and read files. The script copies the three mods, makes a layout called `rig-panels` from your Herdr's `main`, makes a tab row with the extra buttons from your Herdr's `sheet-tabs`, and adds the keys. It sets the text size to 12 only if you haven't set one. It changes nothing if any of those is already there, or if your Herdr draws these differently from 0.1.21, and it says which.
+
+6. **Switch to it.** Quit Herdr (cmd-q; your sessions keep running), open it again, then:
+
+   ```sh
+   herdr-app do layout.switch '{"name":"rig-panels"}'
+   ```
+
+**What you should see:** Review, Missions and Team buttons in the tab row next to Files and Changes. cmd-shift-r, cmd-shift-m and cmd-shift-t open each panel in the side panel, and a second press closes it. The focused pane has a soft grey outline rather than a bright one. Light or dark follows macOS. Team finds a rig by the space's name, so name a space after the rig. To check the mods loaded:
+
+```sh
+for m in panel-tabs missions team panel-keys; do herdr-app check ~/.config/herdr-app/mods/$m; done
+```
+
+**Settings for your machines.** The look and keys are in [`settings/look.json`](settings/look.json). Nothing about your machines is: if `rig` is on a remote machine at an unusual path, or you want Answer or dated spec files, copy what you need from its `examples` into the `missions` and `team` blocks of `~/.config/herdr-app/layouts/rig-panels.json` (see [Settings](#settings)).
+
+**Undo.** `herdr-app do layout.switch '{"name":"main"}'` goes back to Herdr's own layout. To put every setting back, quit Herdr, then:
+
+```sh
+mv ~/.config/herdr-app ~/herdr-app-after
+mv ~/herdr-app-before ~/.config/herdr-app
+```
+
+The rest of this page is about installing the panels by hand.
 
 ## Install
 
@@ -90,6 +154,41 @@ Then add keys to `~/.config/herdr-app/keys.json`. Merge them into the section yo
 
 Each key shows or hides its panel. Without a key, run `herdr-app do layout.toggle '{"id":"missions"}'`.
 
+### In `main`'s side panel (herdr-app 0.1.19 and later)
+
+To have Missions and Team open in the same side panel as Files and Changes, copy `mods/panel-keys` too and clone `main`:
+
+```sh
+herdr-app do layout.clone '{"name":"main","as":"rig-panels"}'
+```
+
+In `~/.config/herdr-app/layouts/rig-panels.json`, add two blocks to the `children` of the stack `panel-body`:
+
+```json
+{ "id": "missions", "type": "block", "content": { "mod": "missions", "props": { "bare": true } } },
+{ "id": "team", "type": "block", "content": { "mod": "team", "props": { "bare": true } } }
+```
+
+and one block to the row `work-bottom`. It shows nothing; it has to be in the layout to hear the keys:
+
+```json
+"children": [{ "id": "panel-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "panel-keys" } }]
+```
+
+Then in `keys.json`:
+
+```json
+{
+  "layout:rig-panels": {
+    "cmd-shift-m": "panel-keys.missions",
+    "cmd-shift-t": "panel-keys.team"
+  }
+}
+```
+
+A key opens its panel, and closes it on a second press. This manual route adds no tab-row buttons (`bin/apply-look` does), and
+herdr-app's per-space memory of the open side panel covers only Files and Changes.
+
 ## Settings
 
 All settings are optional. They go in `props` next to `"mod"` in the block.
@@ -104,9 +203,10 @@ All settings are optional. They go in `props` next to `"mod"` in the block.
 
 | Prop | Panel | What it does |
 |---|---|---|
-| `rig` | both | How to run `rig` on each machine, as a list of arguments. Keys are `local` or a Herdr machine name. The default is `["rig"]`. |
+| `rig` | both | How to run `rig` on each machine, as a list of arguments. Keys are `local` or a Herdr machine name. The default is `["rig"]`, which is also looked for in `~/.volta/bin`, `~/.local/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, since a desktop app starts with a short `PATH`. |
 | `person` | Missions | Who "you" are. `identity` is your queue address, used by the fallback answer. `key` says how to run `bin/rig-person` on each machine, as a list of arguments keyed like `rig`; with it, Answer records your answer directly. Answer is off on a machine with neither. `tokens` are words that name you in seat and gate names. Human seats and human gates count even without this prop. |
 | `specRoots` | Team | Folders that may hold a git copy of a rig's spec, such as `["~/src/my-specs/<rig>"]`. They're only used to date a file that matches a committed copy. They never choose which file is read. |
+| `bare` | both | `true` draws the panel without its own card and header line, for a layout whose panel column already draws the card (herdr-app 0.1.19's `main`, where Files and Changes take the same prop). |
 
 ## What Answer does
 
@@ -149,9 +249,11 @@ python3 kit/kit.py          # refresh the copies
 python3 kit/kit.py --check  # fail if a copy differs
 ```
 
+`python3 -m unittest discover tests` runs `bin/apply-look` against a made-up Herdr home.
+
 ## Remove
 
-Delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
+If you used `bin/apply-look`, see **Undo** above. By hand: delete your two layout blocks and keys, then the two folders under `~/.config/herdr-app/mods/`. If you made a person key, revoke it (`rig mcp token revoke my-person`) and delete its stored token. `herdr-app do layout.switch '{"name":"main"}'` returns to Herdr's own layout.
 
 ## License
 
