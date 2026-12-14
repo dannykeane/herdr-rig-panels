@@ -2,7 +2,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Input, InputState, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, theme, window, props, settings, appHome, checking, nextCommand } from "herdr";
 import { exists, mkdir, writeFile } from "fs/promises";
-import { where, focusSeat, shown, parse, clip, home, ago, shell, seatName, actionButton, fileOverlay } from "./kit.js";
+import { where, focusSeat, shown, parse, clip, home, ago, shell, seatName, actionButton, fileOverlay, onPath } from "./kit.js";
 import { Buffer } from "buffer";
 
 // Derived from Herdr.app's shipped `changes` mod 0.1.18 (Apache License 2.0;
@@ -490,7 +490,7 @@ export default class Missions extends View {
     this.loading = k;
     cx.spawn(async (cx) => {
       const rig = async (args) => {
-        const r = await exec(argv[0], [...argv.slice(1), ...args], { on: machine, timeout: 30000 });
+        const r = await exec(...onPath([...argv, ...args]), { on: machine, timeout: 30000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n").pop() || `exit ${r.code}`);
         return parse(r.stdout);
       };
@@ -833,7 +833,7 @@ export default class Missions extends View {
     cx.spawn(async (cx) => {
       const outs = [];
       for (const argv of a.plan) {
-        const r = await exec(argv[0], argv.slice(1), { on: a.on, timeout: 30000 }).catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
+        const r = await exec(...onPath(argv), { on: a.on, timeout: 30000 }).catch(e => ({ code: -1, stdout: "", stderr: String(e.message ?? e) }));
         outs.push(r);
         if (r.code !== 0) break;
       }
@@ -1307,21 +1307,24 @@ export default class Missions extends View {
     const nothing = Boolean(data) && !failed && !total;
     const anyOpen = this.order.some(key => key.startsWith("section:") && this.sec[this.items.get(key).sec]);
     const empty = failed ? error : !data ? "Loading missions…" : nothing && !this.team ? "No missions or open queue items on this machine" : null;
-    return v_flex().id("missions").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border)
+    const bare = props()?.bare === true;
+    return v_flex().id("missions").size_full().min_h(0).overflow_hidden()
+      .when(!bare, e => e.rounded(10).bg(t.background).border_1().border_color(t.border))
       .text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx)).on_key_up((e, _cx) => this.onKeyUp(e))
-      .child(h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().h(bare ? 32 : 36).flex_none().px(10).gap(6).items_center()
+        .when(!bare, e => e.border_b(1).border_color(t.border))
         .child(div().flex_none().min_w(0).max_w(140).truncate().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted)
           .child(machine ?? "This computer"))
-        .child(h_flex().flex_none().h(22).p(2).gap(2).rounded(6).bg(t.raised).children([[false, "All"], [true, rig ?? "This team"]].map(([v, label]) =>
-          div().id(`missions-scope-${v}`).h(18).px(7).flex().items_center().rounded(4).text_size(11).cursor_pointer().max_w(120).truncate()
-            .bg(this.team === v ? t.selected : t.raised).text_color(this.team === v ? t.foreground : t.muted).hover(s => s.bg(t.hover))
+        .child(h_flex().flex_none().gap(2).when(!bare, e => e.h(22).p(2).rounded(6).bg(t.raised)).children([[false, "All"], [true, rig ?? "This team"]].map(([v, label]) =>
+          div().id(`missions-scope-${v}`).h(bare ? 24 : 18).px(bare ? 9 : 7).flex().items_center().rounded(bare ? 7 : 4).text_size(bare ? 12 : 11).cursor_pointer().max_w(120).truncate()
+            .when(!bare, e => e.bg(t.raised)).when(this.team === v, e => e.bg(t.selected)).text_color(this.team === v ? t.foreground : t.muted).hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { this.team = v; this.save(); cx.notify(); }).child(label))))
         .child(div().flex_1())
         .child(div().min_w(0).truncate().text_size(11).text_color(this.flash ? t.muted : t.dim).child(this.flash?.text ?? status))
         // Collapses while any section is open, else expands.
-        .when(total > 0 && !this.overlay, e => e.child(div().id("missions-fold-all").flex_none().h(22).px(7).flex().items_center().rounded(6)
-          .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+        .when(total > 0 && !this.overlay, e => e.child(div().id("missions-fold-all").flex_none().h(22).px(7).flex().items_center().rounded(bare ? 7 : 6)
+          .when(!bare, e => e.bg(t.raised)).text_size(11).text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { this.handle.focus(); this.foldAll(!anyOpen, cx); }).child(anyOpen ? "Collapse all" : "Expand all"))))
       .when(Boolean(error) && !failed, e => e.child(div().flex_none().px(14).py(4).border_b(1).border_color(t.border).text_size(11).text_color(t.ansi1).truncate()
         .child(`Couldn't refresh · ${error}`)))

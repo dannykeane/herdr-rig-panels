@@ -104,9 +104,10 @@ All settings are optional. They go in `props` next to `"mod"` in the block.
 
 | Prop | Panel | What it does |
 |---|---|---|
-| `rig` | both | How to run `rig` on each machine, as a list of arguments. Keys are `local` or a Herdr machine name. The default is `["rig"]`. |
+| `rig` | both | How to run `rig` on each machine, as a list of arguments. Keys are `local` or a Herdr machine name. The default is `["rig"]`, which is also looked for in `~/.volta/bin`, `~/.local/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, since a desktop app starts with a short `PATH`. |
 | `person` | Missions | Who "you" are. `identity` is your queue address, used by the fallback answer. `key` says how to run `bin/rig-person` on each machine, as a list of arguments keyed like `rig`; with it, Answer records your answer directly. Answer is off on a machine with neither. `tokens` are words that name you in seat and gate names. Human seats and human gates count even without this prop. |
 | `specRoots` | Team | Folders that may hold a git copy of a rig's spec, such as `["~/src/my-specs/<rig>"]`. They're only used to date a file that matches a committed copy. They never choose which file is read. |
+| `bare` | both | `true` draws the panel without its own card and header line, for a layout whose panel column already draws the card (herdr-app 0.1.19's `main`, where Files and Changes take the same prop). |
 
 ## What Answer does
 

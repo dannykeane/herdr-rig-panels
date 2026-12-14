@@ -141,3 +141,9 @@ export function fileOverlay(o, t, { id, markdown, button, onRaw, onClose, prepar
     .when(Boolean(below), e => e.child(below))
     .child(div().flex_1().min_h(0).child(body));
 }
+
+// A desktop app starts with a bare PATH (/usr/bin:/bin:…), where `rig` usually isn't: npm, Volta and Homebrew
+// install it under the home folder or /opt. So the bare name is looked up with those folders after PATH.
+// A `rig` prop that names a path or another program runs as written. Returns exec's [program, args].
+const FIND_RIG = 'PATH="$PATH:$HOME/.volta/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin"; export PATH; exec rig "$@"';
+export const onPath = ([program, ...args]) => program === "rig" ? ["sh", ["-c", FIND_RIG, "rig", ...args]] : [program, args];
