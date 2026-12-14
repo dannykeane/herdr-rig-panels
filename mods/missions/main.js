@@ -14,6 +14,8 @@ import { Buffer } from "buffer";
 //     One flat list, newest first, answered last; each line names its project.
 //   In flight: active slices and work chains, grouped by mission.
 //   Waiting on outside, Parked, Done: one line each until opened.
+//   All missions: every mission on the machine with its slice counts, including
+//     those with no slices or nothing running (`rig scope mission ls`).
 // Every section folds on Enter or a click, and below Needs you so does each project
 // in a section that spans several; folds stay across reloads. Option-Enter on a section
 // header takes its projects along. [ and ] (the header's far-right button, and the
@@ -52,7 +54,7 @@ const QUEUE_CLOSED = ["done", "closed", "resolved", "cancelled", "canceled", "su
 const WORKING = ["in-progress", "in_progress", "claimed", "active"];
 const LOOSE = "Loose work";
 // Sections open until folded; the quiet ones start folded. Folded project headers kept, at most.
-const OPEN = { you: true, held: false, flight: true, outside: false, parked: false, done: false };
+const OPEN = { you: true, held: false, flight: true, outside: false, parked: false, done: false, missions: true };
 const FOLDS_KEPT = 200;
 
 // Entries by project, projects in the order their first entry comes.
@@ -233,7 +235,17 @@ const onWords = (on, who) => !on ? null : who.seat(on) ? "you" : GATE.test(on) ?
 // one item; a row blocked on another row is held behind the row its chain
 // ends at. Slices in a done status take no rows, so open work tagged to a
 // finished slice still shows as loose work.
-function classify(sliceOut, queueOut, { stale = null, person = null } = {}) {
+// Every mission the machine has, from `scope mission ls`: the sections above are built
+// from slices and queue rows, so one with neither shows only here.
+function missionList(missionOut) {
+  return (missionOut?.missions ?? []).map(m => ({
+    name: m.name,
+    counts: [[m.activeSliceCount, "open"], [m.shippedSliceCount, "shipped"], [m.closedSliceCount, "closed"]]
+      .filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`).join(" · ") || "no slices",
+  })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function classify(sliceOut, queueOut, { stale = null, person = null, missions = null } = {}) {
   const who = personMatch(person);
   const listed = Array.isArray(queueOut) ? queueOut : queueOut?.items ?? [];
   const closed = new Set(listed.filter(r => QUEUE_CLOSED.includes(r.state)).map(r => r.qitemId));
@@ -334,7 +346,7 @@ function classify(sliceOut, queueOut, { stale = null, person = null } = {}) {
   const flight = [...groups.entries()].map(([mission, cards]) => ({ mission, cards: cards.sort((a, b) => rank(a) - rank(b)) }))
     .sort((a, b) => (a.mission === LOOSE) - (b.mission === LOOSE) || doing(b) - doing(a) || a.mission.localeCompare(b.mission));
   const byName = (a, b) => a.mission.localeCompare(b.mission) || a.name.localeCompare(b.name);
-  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), rows };
+  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), missions: missionList(missions), rows };
 }
 
 // The commands an answer runs, one argv each. Nothing to run without words or a choice.
@@ -504,7 +516,7 @@ export default class Missions extends View {
           if (last?.raw?.[1] && last.sig === sig && at - (last.fullAt ?? 0) < FULL_EVERY_MS) return { value: last.raw[1], sig, fullAt: last.fullAt };
           return { value: await rig(["queue", "list", "--all-rigs", "--json", "--full", "--limit", "500"]), sig, fullAt: Date.now() };
         };
-        const got = await Promise.allSettled([rig(["scope", "slice", "ls", "--state", "all", "--json"]), queue()]);
+        const got = await Promise.allSettled([rig(["scope", "slice", "ls", "--state", "all", "--json"]), queue(), rig(["scope", "mission", "ls", "--json"])]);
         const q = got[1].status === "fulfilled" ? got[1].value : null;
         if (q) got[1] = { status: "fulfilled", value: q.value };
         let stale = this.cache[k]?.stale ?? null, staleAt = this.cache[k]?.staleAt ?? 0;
@@ -518,7 +530,7 @@ export default class Missions extends View {
         const raw = got.map((r, i) => r.status === "fulfilled" ? r.value : last?.raw?.[i]);
         const failed = got.filter(r => r.status === "rejected").map(r => r.reason?.message ?? String(r.reason));
         const loaded = Boolean(raw[0] || raw[1]);
-        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person() }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
+        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person(), missions: raw[2] }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
           okAt: failed.length ? last?.okAt ?? null : at, error: failed.length ? failed.join(" · ") : null };
         if (got[0].status === "fulfilled") this.reread(k, machine, cx);
       } catch (e) {
@@ -1231,7 +1243,9 @@ export default class Missions extends View {
     const you = data.you.filter(keep), held = (data.held ?? []).filter(keep), outside = data.outside.filter(keep);
     const flight = data.flight.map(g => ({ ...g, cards: g.cards.filter(keep) })).filter(g => g.cards.length);
     const parked = data.parked.filter(keep), done = data.done.filter(keep);
-    const total = you.length + held.length + outside.length + flight.length + parked.length + done.length;
+    // The mission list isn't a team's, so the rig switch leaves it out.
+    const missions = this.team ? [] : data.missions;
+    const total = you.length + held.length + outside.length + flight.length + parked.length + done.length + missions.length;
     const projectOf = (i) => i.slice?.mission ?? i.rows[0]?.missions?.[0] ?? LOOSE, missionOf = (s) => s.mission;
     for (const [sec, entries, project] of [["held", data.held ?? [], projectOf], ["flight", data.flight, missionOf],
       ["outside", data.outside, projectOf], ["parked", data.parked, missionOf], ["done", data.done, missionOf]])
@@ -1271,6 +1285,13 @@ export default class Missions extends View {
         if (named && !this.header(list, { kind: "group", key, sec: s.sec, mission: g.mission }, head, t)) return;
         for (const e of g.entries) this.add(list, e.key, e, s.draw(e, named ? g.mission : null));
       });
+    }
+    if (missions.length) {
+      const head = { id: "missions-sec-missions", label: "All missions", count: missions.length, preview: missions.slice(0, 4).map(m => m.name).join(", ") };
+      if (this.header(list, { kind: "section", key: "section:missions", sec: "missions" }, head, t))
+        for (const m of missions) list.push(h_flex().flex_none().px(28).py(2).gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)));
     }
     list.push(div().h(10).flex_none());
     return { list, total };

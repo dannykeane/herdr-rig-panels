@@ -2,7 +2,7 @@
 
 Two side panels for [Herdr.app](https://herdr.dev) for people who run [OpenRig](https://github.com/mvschwarz/openrig) teams. This is a separate app: it isn't part of OpenRig or Herdr. It uses OpenRig's queue, slice and `rig seat` interfaces.
 
-- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done.
+- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done, then every mission on that machine.
 - **Team** shows who is on the focused space's rig, what each seat may do, and whether it runs what its files say. It's named after the space, so give a space the rig's name.
 
 Both are external mods. They're derived from Herdr.app's `changes` mod 0.1.18, and they don't receive Herdr's updates.
