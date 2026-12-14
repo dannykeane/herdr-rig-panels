@@ -67,10 +67,10 @@ This takes an Apple Silicon Mac from nothing to Herdr.app with Review, Missions 
    cp -R ~/.config/herdr-app ~/herdr-app-before
    ```
 
-5. **Clone this repository** and apply the look. The `-b` matters until this branch is merged into `main`:
+5. **Clone this repository** and apply the look:
 
    ```sh
-   git clone -b danny/new-look-panels https://github.com/dannykeane/herdr-rig-panels.git
+   git clone https://github.com/dannykeane/herdr-rig-panels.git
    cd herdr-rig-panels
    bin/apply-look
    ```
