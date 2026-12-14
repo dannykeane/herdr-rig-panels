@@ -90,6 +90,41 @@ Then add keys to `~/.config/herdr-app/keys.json`. Merge them into the section yo
 
 Each key shows or hides its panel. Without a key, run `herdr-app do layout.toggle '{"id":"missions"}'`.
 
+### In `main`'s side panel (herdr-app 0.1.19 and later)
+
+To have Missions and Team open in the same side panel as Files and Changes, copy `mods/panel-keys` too and clone `main`:
+
+```sh
+herdr-app do layout.clone '{"name":"main","as":"rig-panels"}'
+```
+
+In `~/.config/herdr-app/layouts/rig-panels.json`, add two blocks to the `children` of the stack `panel-body`:
+
+```json
+{ "id": "missions", "type": "block", "content": { "mod": "missions", "props": { "bare": true } } },
+{ "id": "team", "type": "block", "content": { "mod": "team", "props": { "bare": true } } }
+```
+
+and one block to the row `work-bottom`. It shows nothing; it has to be in the layout to hear the keys:
+
+```json
+"children": [{ "id": "panel-keys", "type": "block", "size": { "px": 0 }, "content": { "mod": "panel-keys" } }]
+```
+
+Then in `keys.json`:
+
+```json
+{
+  "layout:rig-panels": {
+    "cmd-shift-m": "panel-keys.missions",
+    "cmd-shift-t": "panel-keys.team"
+  }
+}
+```
+
+A key opens its panel, and closes it on a second press. There are no tab-row buttons for these two panels, and
+herdr-app's per-space memory of the open side panel covers only Files and Changes.
+
 ## Settings
 
 All settings are optional. They go in `props` next to `"mod"` in the block.
