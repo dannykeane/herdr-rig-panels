@@ -84,12 +84,26 @@ test("one read failing keeps its last answer while the project's other read stil
 });
 
 test("a catalog that can't be read, or lists nothing, is a failure", async () => {
-  const run = (out) => async (cmd) => cmd[0] === "curl" ? out.curl : { code: 0, stdout: out.port, stderr: "" };
+  const run = (out) => async (cmd) => cmd[0] === "curl" ? out.curl : { code: 0, stdout: cmd.includes("daemon.host") ? (out.host ?? "") : out.port, stderr: "" };
   await assert.rejects(readCatalog(run({ port: "7433\n", curl: { code: 22, stdout: "", stderr: "" } }), ["rig"]), /project catalog/);
   await assert.rejects(readCatalog(run({ port: "nope", curl: { code: 0, stdout: "{}", stderr: "" } }), ["rig"]), /daemon port/);
   await assert.rejects(readCatalog(run({ port: "7433", curl: { code: 0, stdout: '{"projects":[]}', stderr: "" } }), ["rig"]), /no projects/);
   const ok = await readCatalog(run({ port: "7433", curl: { code: 0, stdout: JSON.stringify({ projects: catalog }), stderr: "" } }), ["rig"]);
   assert.deepEqual(ok.map(p => p.id), ["default", "alpha", "beta"]);
+});
+
+test("the catalog is asked where the daemon listens: configured host, wildcards on loopback, IPv6 in brackets", async () => {
+  const urls = [];
+  const askedFor = async (host) => {
+    await readCatalog(async (cmd) => cmd[0] === "curl" ? (urls.push(cmd[cmd.length - 1]), { code: 0, stdout: JSON.stringify({ projects: catalog }), stderr: "" })
+      : { code: 0, stdout: cmd.includes("daemon.host") ? host : "7433", stderr: "" }, ["rig"]);
+    return urls.pop();
+  };
+  assert.equal(await askedFor("::1\n"), "http://[::1]:7433/api/scopes/projects");
+  assert.equal(await askedFor("::\n"), "http://127.0.0.1:7433/api/scopes/projects");
+  assert.equal(await askedFor("0.0.0.0"), "http://127.0.0.1:7433/api/scopes/projects");
+  assert.equal(await askedFor("10.0.0.5"), "http://10.0.0.5:7433/api/scopes/projects");
+  assert.equal(await askedFor(""), "http://127.0.0.1:7433/api/scopes/projects");
 });
 
 test("one mission name in two projects stays two missions, and rows join their own project's slice", async () => {
@@ -146,4 +160,23 @@ test("LIVE: per-project counts match rig scope mission ls --workspace", { skip: 
     lines.push(`${p.id}: ${m} missions, ${s} slices`);
   }
   console.log(lines.join("\n") + `\ntotal: ${r.missions.length} missions, ${r.slices.length} slices`);
+});
+
+test("queue work that names a mission two projects share groups under its own project", async () => {
+  const r = await readProjects(fakeRig(), async () => catalog);
+  const rows = [row("a", ["project:alpha", "mission:shared"]), row("b", ["project:beta", "mission:shared"])];
+  const out = classify({ slices: r.slices, projects: r.projects }, rows, { missions: { missions: r.missions } });
+  const ids = (name) => out.flight.find(g => g.mission === name)?.cards.flatMap(c => c.rows.map(x => x.qitemId)).sort();
+  assert.deepEqual(ids("alpha / shared"), ["a"]);
+  assert.deepEqual(ids("beta / shared"), ["b"]);
+  assert.equal(ids("shared"), undefined, "no third, unqualified group");
+});
+
+test("an ask with no slice groups under its own project's mission too", async () => {
+  const r = await readProjects(fakeRig(), async () => catalog);
+  const gate = row("g", ["project:beta", "mission:shared"], { state: "blocked", blockedOn: "human@kernel" });
+  const out = classify({ slices: r.slices, projects: r.projects }, [gate], { missions: { missions: r.missions } });
+  const items = [...out.you, ...out.held, ...out.outside];
+  assert.ok(items.length, "the row is an item");
+  assert.ok(items.every(i => i.mission === "beta / shared"), JSON.stringify(items.map(i => i.mission)));
 });

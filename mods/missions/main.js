@@ -320,6 +320,11 @@ function classify(sliceOut, queueOut, { stale = null, person = null, missions = 
     else item.holding.push(r);
   }
   const all = [...items.values()];
+  // An item with no slice groups under its first row's mission, qualified by that row's project when two projects share the name.
+  for (const i of all) {
+    const r = i.rows[0] ?? i.holding[0];
+    i.mission = i.slice?.mission ?? (r?.missions?.[0] ? labelOf(r.project, r.missions[0], shared) : LOOSE);
+  }
   for (const i of all) {
     if (i.rows.length && i.rows.every(r => answered.has(r.qitemId)))
       i.answered = [...new Set(i.rows.map(r => seatName(answered.get(r.qitemId))).filter(Boolean))];
@@ -348,7 +353,7 @@ function classify(sliceOut, queueOut, { stale = null, person = null, missions = 
   for (const s of flightSlices) s.behind = rows.filter(b => b.kind === "work" && b.end !== b && !taken.has(b.qitemId) && s.rows.includes(b.end));
   const loose = rows.filter(r => r.kind === "work" && r.end === r && !taken.has(r.qitemId)).map(r => ({
     kind: "queue", key: `queue:${r.qitemId}`, path: `queue:${r.qitemId}`, name: titleOf(r),
-    mission: r.missions[0] ?? LOOSE, status: r.state, stage: WORKING.includes(r.state) ? "doing" : "next", rows: [r],
+    mission: r.missions[0] ? labelOf(r.project, r.missions[0], shared) : LOOSE, status: r.state, stage: WORKING.includes(r.state) ? "doing" : "next", rows: [r],
     behind: rows.filter(b => b !== r && b.end === r && !taken.has(b.qitemId)), since: since(r),
   }));
 
@@ -541,9 +546,12 @@ export default class Missions extends View {
         const run = (cmd) => exec(...onPath(cmd), { on: machine, timeout: 30000 });
         const everyProject = () => readProjects(rig, async () => readCatalog(run, argv), this.cache[k]?.perProject ?? {});
         const [pr, qr] = await Promise.allSettled([everyProject(), queue()]);
-        const ok = pr.status === "fulfilled" ? pr.value : null;
-        const got = [ok ? { status: "fulfilled", value: { slices: ok.slices, projects: ok.projects } } : pr, qr,
-          ok ? { status: "fulfilled", value: { missions: ok.missions } } : pr];
+        let ok = pr.status === "fulfilled" ? pr.value : null;
+        // The catalog answered but no project could be read: nothing to show yet, and not an empty machine.
+        let pj = pr;
+        if (ok && !Object.keys(ok.per).length && ok.errors.length) { pj = { status: "rejected", reason: new Error(ok.errors.join(" · ")) }; ok = null; }
+        const got = [ok ? { status: "fulfilled", value: { slices: ok.slices, projects: ok.projects } } : pj, qr,
+          ok ? { status: "fulfilled", value: { missions: ok.missions } } : pj];
         const q = got[1].status === "fulfilled" ? got[1].value : null;
         if (q) got[1] = { status: "fulfilled", value: q.value };
         let stale = this.cache[k]?.stale ?? null, staleAt = this.cache[k]?.staleAt ?? 0;
@@ -1324,7 +1332,7 @@ export default class Missions extends View {
     // The mission list isn't a team's, so the rig switch leaves it out.
     const missions = this.team ? [] : data.missions;
     const total = you.length + held.length + outside.length + flight.length + parked.length + done.length + missions.length;
-    const projectOf = (i) => i.slice?.mission ?? i.rows[0]?.missions?.[0] ?? LOOSE, missionOf = (s) => s.mission;
+    const projectOf = (i) => i.mission ?? i.slice?.mission ?? i.rows[0]?.missions?.[0] ?? LOOSE, missionOf = (s) => s.mission;
     for (const [sec, entries, project] of [["held", data.held ?? [], projectOf], ["flight", data.flight, missionOf],
       ["outside", data.outside, projectOf], ["parked", data.parked, missionOf], ["done", data.done, missionOf]])
       this.projects[sec] = [...new Set(entries.map(project))];

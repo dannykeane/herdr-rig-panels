@@ -57,6 +57,7 @@ const answers = {
 
 // The panel reads the project catalog first (the daemon port, then curl), then each project's root.
 const catalogAnswers = {
+  "config get daemon.host": "127.0.0.1\n",
   "config get daemon.port": "7433\n",
   "http://127.0.0.1:7433/api/scopes/projects": JSON.stringify({ projects: [{ id: "only", root: "/m", aliases: [] }] }),
 };
@@ -102,6 +103,22 @@ test("the mission list still shows when the first load gets nothing else", async
   assert.equal(data.loaded, true, "render() shows only the error when nothing loaded");
   assert.equal(data.missions.length, 3);
   assert.match(data.error, /daemon unreachable/);
+});
+
+test("when the catalog answers but every project read and the queue fail, nothing loads and nothing reads as empty", async () => {
+  globalThis.rig = async (argv) => {
+    const key = withoutWorkspace(argv);
+    if (key in catalogAnswers) return { code: 0, stderr: "", stdout: catalogAnswers[key] };
+    return { code: 1, stdout: "", stderr: "daemon unreachable" };
+  };
+  const panel = { seq: {}, cache: {}, argv: () => ["rig"], person: () => null, stalePaths: async () => null, reread() {} };
+  let done;
+  const cx = { spawn: (run) => { done = run(cx); }, notify() {} };
+  Missions.prototype.refresh.call(panel, cx);
+  await done;
+  const data = panel.cache.local;
+  assert.equal(data.loaded, false, "render() would otherwise say there is nothing on the machine");
+  assert.match(data.error, /only: .*daemon unreachable/);
 });
 
 const panelWith = (read) => Object.assign(Object.create(Missions.prototype), {

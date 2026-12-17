@@ -7,14 +7,18 @@
 // finds with the project's id. The catalog is the daemon's GET /api/scopes/projects: the CLI
 // has no command that lists it.
 
-// The catalog over a transport that only runs commands: the daemon port from `rig config get`,
+// The catalog over a transport that only runs commands: the daemon host and port from `rig config get`,
 // then curl on that machine. `run(argv)` runs a command there and resolves {code, stdout, stderr};
 // `rigArgv` is how rig is spelled on that machine.
 export async function readCatalog(run, rigArgv) {
-  const port = await run([...rigArgv, "config", "get", "daemon.port"]);
+  const get = (key) => run([...rigArgv, "config", "get", key]);
+  const [host, port] = await Promise.all([get("daemon.host"), get("daemon.port")]);
   const n = (port.stdout ?? "").trim();
   if (port.code !== 0 || !/^\d{2,5}$/.test(n)) throw new Error(`couldn't read the daemon port: ${lastLine(port.stderr || port.stdout) || `exit ${port.code}`}`);
-  const got = await run(["curl", "-sf", "--max-time", "10", `http://127.0.0.1:${n}/api/scopes/projects`]);
+  // Where the daemon listens: a wildcard bind is reached on loopback, an IPv6 address in brackets.
+  const h = host.code === 0 ? lastLine(host.stdout).trim() : "";
+  const at = !h || h === "0.0.0.0" || h === "::" ? "127.0.0.1" : h.includes(":") ? `[${h}]` : h;
+  const got = await run(["curl", "-sf", "--max-time", "10", `http://${at}:${n}/api/scopes/projects`]);
   if (got.code !== 0) throw new Error(`couldn't read the project catalog (exit ${got.code})`);
   let body;
   try { body = JSON.parse(got.stdout); } catch { throw new Error("the project catalog wasn't JSON"); }
