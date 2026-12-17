@@ -1408,6 +1408,15 @@ export default class Missions extends View {
         .child(div().text_size(10).text_color(t.muted).truncate().child(a.name))));
   }
 
+  // What replaces an empty list. "Nothing here" is only said when every read answered: a read that failed
+  // may be hiding work, so the error stands in its place.
+  emptyText(data, failed, error, nothing) {
+    if (failed) return error;
+    if (!data) return "Loading missions…";
+    if (!nothing || this.team) return null;
+    return data.error ? `${this.key()}: ${data.error}` : "No missions or open queue items on this machine";
+  }
+
   render(cx) {
     const t = theme(), c = this.colors(t), { machine, rig } = where(), k = this.key();
     this.follow(k);
@@ -1419,7 +1428,7 @@ export default class Missions extends View {
     const { list, total } = data && !failed ? this.body(data, t, c, rig) : { list: [], total: 0 };
     const nothing = Boolean(data) && !failed && !total;
     const anyOpen = this.order.some(key => key.startsWith("section:") && this.sec[this.items.get(key).sec]);
-    const empty = failed ? error : !data ? "Loading missions…" : nothing && !this.team ? "No missions or open queue items on this machine" : null;
+    const empty = this.emptyText(data, failed, error, nothing);
     const bare = props()?.bare === true;
     return v_flex().id("missions").size_full().min_h(0).overflow_hidden()
       .when(!bare, e => e.rounded(10).bg(t.background).border_1().border_color(t.border))

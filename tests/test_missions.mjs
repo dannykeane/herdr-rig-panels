@@ -121,6 +121,13 @@ test("when the catalog answers but every project read and the queue fail, nothin
   assert.match(data.error, /only: .*daemon unreachable/);
 });
 
+test("an empty list never says nothing is there while a project read has failed", async () => {
+  const panel = Object.assign(Object.create(Missions.prototype), { team: false, key: () => "local" });
+  assert.equal(panel.emptyText({ loaded: true, error: null }, false, null, true), "No missions or open queue items on this machine");
+  assert.equal(panel.emptyText({ loaded: true, error: "alpha: exit 1" }, false, "local: alpha: exit 1", true), "local: alpha: exit 1");
+  assert.equal(panel.emptyText({ loaded: true, error: "alpha: exit 1" }, false, null, false), null);
+});
+
 const panelWith = (read) => Object.assign(Object.create(Missions.prototype), {
   open: null, sel: null, items: new Map(), place: {}, sec: { missions: true }, folded: new Set(), progress: {},
   key: () => "local", readProgress: (_k, _on, path) => read.push(path),
