@@ -4,6 +4,7 @@ import { exec, readTextFile, theme, window, props, settings, appHome, checking, 
 import { exists, mkdir, writeFile } from "fs/promises";
 import { where, focusSeat, shown, parse, clip, home, ago, shell, seatName, actionButton, fileOverlay, onPath } from "./kit.js";
 import { Buffer } from "buffer";
+import { readCatalog, readProjects, rowProject, sharedNames, labelOf } from "./projects.js";
 
 // Derived from Herdr.app's shipped `changes` mod 0.1.18 (Apache License 2.0;
 // LICENSE in Herdr.app/Contents/Resources) and changed throughout.
@@ -21,7 +22,8 @@ import { Buffer } from "buffer";
 // in a section that spans several; folds stay across reloads. Option-Enter on a section
 // header takes its projects along. [ and ] (the header's far-right button, and the
 // palette) collapse and expand every section and project.
-// Slices come from `rig scope slice ls`, rows from `rig queue list --full`
+// Slices and missions come from each catalogued project (`rig scope --workspace <root> slice ls`,
+// the catalog from the daemon, see projects.js), rows from `rig queue list --full`
 // (for waiting.blocker, evidenceRef and humanQuestions). OpenRig keeps
 // missions per machine, so a slice's rows are the open rows tagged
 // slice:<name>. Parked means PROGRESS.md unchanged for 7+ days (one `find`
@@ -238,9 +240,12 @@ const onWords = (on, who) => !on ? null : who.seat(on) ? "you" : GATE.test(on) ?
 // finished slice still shows as loose work.
 // Every mission the machine has, from `scope mission ls`: the sections above are built
 // from slices and queue rows, so one with neither shows only here.
-function missionList(missionOut) {
+function missionList(missionOut, shared = new Set()) {
   return (missionOut?.missions ?? []).map(m => ({
-    name: m.name,
+    name: labelOf(m.project, m.name, shared),
+    raw: m.name,
+    shared: shared.has(m.name),
+    project: m.project ?? null,
     path: m.path,
     total: m.activeSliceCount + m.shippedSliceCount + m.closedSliceCount,
     counts: [[m.activeSliceCount, "open"], [m.shippedSliceCount, "shipped"], [m.closedSliceCount, "closed"]]
@@ -277,17 +282,25 @@ function classify(sliceOut, queueOut, { stale = null, person = null, missions = 
     const tags = r.tags ?? [];
     r.missions = tags.filter(t => t.startsWith("mission:")).map(t => t.slice(8));
     r.sliceTags = tags.filter(t => t.startsWith("slice:")).map(t => t.slice(6));
+    r.project = rowProject(tags, sliceOut?.projects);
     const on = blockedOn(r);
     r.on = gone(on) ? "closed blocker" : onWords(on, who);
   }
   for (const r of rows) { r.end = end(r); r.kind = kindOf(r.end); }
 
   // Slices and the rows tagged to them (name, slug or id; mission must match when the row names one).
-  const sliceList = (sliceOut?.slices ?? []).filter(s => !HIDDEN.includes(s.status)).map(s => {
-    const missionId = (s.id ?? "").split(".").slice(0, -1).join("."), stage = stageOf(s.status);
-    const mine = stage === "done" ? [] : rows.filter(r => r.sliceTags.some(t => t === s.name || t === s.slug || t === s.id)
-      && (!r.missions.length || r.missions.some(m => m === s.mission || m === missionId)));
-    return { ...s, kind: "slice", key: s.path, stage, rows: mine };
+  // A row joins a slice in its own project. A row that names a project never joins another's;
+  // one that names none (historical) joins only when the slice it names is in one project.
+  const allSlices = (sliceOut?.slices ?? []).filter(s => !HIDDEN.includes(s.status));
+  const shared = sharedNames(allSlices, missions?.missions ?? []);
+  const names = (r, s) => r.sliceTags.some(t => t === s.name || t === s.slug || t === s.id)
+    && (!r.missions.length || r.missions.some(m => m === s.mission || m === (s.id ?? "").split(".").slice(0, -1).join(".")));
+  const unscoped = new Map(rows.filter(r => !r.project).map(r => [r.qitemId, new Set(allSlices.filter(s => names(r, s)).map(s => s.project ?? ""))]));
+  const sliceList = allSlices.map(s => {
+    const stage = stageOf(s.status);
+    const mine = stage === "done" ? [] : rows.filter(r => names(r, s)
+      && (r.project ? r.project === s.project : (unscoped.get(r.qitemId)?.size ?? 0) <= 1));
+    return { ...s, raw: s.mission, mission: labelOf(s.project, s.mission, shared), kind: "slice", key: s.path, stage, rows: mine };
   });
   const sliceOf = new Map();
   for (const s of sliceList) for (const r of s.rows) if (!sliceOf.has(r.qitemId)) sliceOf.set(r.qitemId, s);
@@ -349,7 +362,7 @@ function classify(sliceOut, queueOut, { stale = null, person = null, missions = 
   const flight = [...groups.entries()].map(([mission, cards]) => ({ mission, cards: cards.sort((a, b) => rank(a) - rank(b)) }))
     .sort((a, b) => (a.mission === LOOSE) - (b.mission === LOOSE) || doing(b) - doing(a) || a.mission.localeCompare(b.mission));
   const byName = (a, b) => a.mission.localeCompare(b.mission) || a.name.localeCompare(b.name);
-  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), missions: missionList(missions), rows };
+  return { slices: [...sliceList, ...loose], you, held, outside, flight, parked: parked.sort(byName), done: done.sort(byName), missions: missionList(missions, shared), rows };
 }
 
 // The commands an answer runs, one argv each. Nothing to run without words or a choice.
@@ -524,7 +537,13 @@ export default class Missions extends View {
           if (last?.raw?.[1] && last.sig === sig && at - (last.fullAt ?? 0) < FULL_EVERY_MS) return { value: last.raw[1], sig, fullAt: last.fullAt };
           return { value: await rig(["queue", "list", "--all-rigs", "--json", "--full", "--limit", "500"]), sig, fullAt: Date.now() };
         };
-        const got = await Promise.allSettled([rig(["scope", "slice", "ls", "--state", "all", "--json"]), queue(), rig(["scope", "mission", "ls", "--json"])]);
+        // Slices and missions come from every catalogued project, each read on its own.
+        const run = (cmd) => exec(...onPath(cmd), { on: machine, timeout: 30000 });
+        const everyProject = () => readProjects(rig, async () => readCatalog(run, argv), this.cache[k]?.perProject ?? {});
+        const [pr, qr] = await Promise.allSettled([everyProject(), queue()]);
+        const ok = pr.status === "fulfilled" ? pr.value : null;
+        const got = [ok ? { status: "fulfilled", value: { slices: ok.slices, projects: ok.projects } } : pr, qr,
+          ok ? { status: "fulfilled", value: { missions: ok.missions } } : pr];
         const q = got[1].status === "fulfilled" ? got[1].value : null;
         if (q) got[1] = { status: "fulfilled", value: q.value };
         let stale = this.cache[k]?.stale ?? null, staleAt = this.cache[k]?.staleAt ?? 0;
@@ -536,9 +555,11 @@ export default class Missions extends View {
         // Read the cache again: a newer refresh may have landed while this one ran.
         const last = this.cache[k];
         const raw = got.map((r, i) => r.status === "fulfilled" ? r.value : last?.raw?.[i]);
-        const failed = got.filter(r => r.status === "rejected").map(r => r.reason?.message ?? String(r.reason));
+        // A project that failed to read is named; its last good answer stays on screen.
+        const failed = [...new Set([...got.filter(r => r.status === "rejected").map(r => r.reason?.message ?? String(r.reason)),
+          ...(ok?.errors ?? [])])];
         const loaded = raw.some(Boolean);
-        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person(), missions: raw[2] }), raw, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
+        this.cache[k] = { ...classify(raw[0] ?? {}, raw[1] ?? [], { stale, person: this.person(), missions: raw[2] }), raw, perProject: ok?.per ?? last?.perProject, stale, staleAt, loaded, at, sig: q?.sig ?? last?.sig, fullAt: q?.fullAt ?? last?.fullAt,
           okAt: failed.length ? last?.okAt ?? null : at, error: failed.length ? failed.join(" · ") : null };
         if (got[0].status === "fulfilled") this.reread(k, machine, cx);
       } catch (e) {
@@ -1101,7 +1122,7 @@ export default class Missions extends View {
     return this.frame(m.key, t, v_flex()
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(12).child(m.name))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(m.counts)))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(m.project ? `${m.project} · ${m.counts}` : m.counts)))
       .when(this.open === m.key, e => e.child(this.missionDetail(m, t, colors))))
       .pl(TEXT_X - INSET - 1).pr(PAD - 1).py(1);
   }
@@ -1348,7 +1369,8 @@ export default class Missions extends View {
       if (this.header(list, { kind: "section", key: "section:missions", sec: "missions" }, head, t))
         for (const m of missions) {
           const slices = data.slices.filter(x => x.kind === "slice" && x.mission === m.name);
-          const tagged = data.rows.filter(r => r.missions.includes(m.name));
+          const tagged = data.rows.filter(r => r.missions.includes(m.raw) && (r.project ? r.project === m.project : !m.shared));
+          // A row with no project joins a mission by name only when one project has that name; otherwise only through its slice.
           const work = [...new Set([...tagged, ...slices.flatMap(x => x.rows)])];
           const entry = { ...m, kind: "mission", key: `mission:${m.path}`, slices, work };
           this.place[entry.key] = ["missions", null];

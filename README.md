@@ -2,7 +2,7 @@
 
 Two side panels for [Herdr.app](https://herdr.dev) for people who run [OpenRig](https://github.com/mvschwarz/openrig) teams. This is a separate app: it isn't part of OpenRig or Herdr. It uses OpenRig's queue, slice and `rig seat` interfaces.
 
-- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done, then every mission on that machine.
+- **Missions** is an inbox for the focused space's machine: what needs you, what's in flight, what's waiting on something outside, what's parked and what's done, then every mission on that machine, across all its catalogued projects.
 - **Team** shows who is on the focused space's rig, what each seat may do, and whether it runs what its files say. It's named after the space, so give a space the rig's name.
 
 Both are external mods. They're derived from Herdr.app's `changes` mod 0.1.18, and they don't receive Herdr's updates.
@@ -26,6 +26,7 @@ The mods run programs and read files outside their own folders. Read them first.
 **They run**, on the focused space's machine:
 
 - `rig`, to read the queue, slices, seats, specs and config.
+- `curl` (Missions), for one GET request to that machine's OpenRig daemon, at the address `rig config get` reports. It lists the catalogued projects, which no `rig` command prints. Missions then reads each project's missions and slices with `rig scope --workspace <project root>`, so it shows every project's work, labelled by project.
 - `curl` (Team), for two GET requests to that machine's OpenRig daemon, at the address `rig config get` reports. They give each seat's delivered culture, role and `TEAM.md` paths and the rig's spec root, which no `rig` command prints.
 - `sh`, with the usual file tools and `git`, to find, hash, date and read files.
 - Missions, only if you set `person.key`: the program it names (normally `bin/rig-person`), which reads your token from the login keychain (`/usr/bin/security`) or a token file and calls your person key server.
