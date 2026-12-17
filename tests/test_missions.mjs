@@ -55,13 +55,22 @@ const answers = {
   },
 };
 
+// The panel reads the project catalog first (the daemon port, then curl), then each project's root.
+const catalogAnswers = {
+  "config get daemon.host": "127.0.0.1\n",
+  "config get daemon.port": "7433\n",
+  "http://127.0.0.1:7433/api/scopes/projects": JSON.stringify({ projects: [{ id: "only", root: "/m", aliases: [] }] }),
+};
+const withoutWorkspace = (argv) => argv[0] === "curl" ? argv[argv.length - 1]
+  : argv.slice(1).filter((a, i, all) => a !== "--workspace" && all[i - 1] !== "--workspace").join(" ");
+
 test("a refresh lists every mission on the machine, including one with no slices", async () => {
-  globalThis.rig = async (argv) => ({
-    code: 0,
-    stderr: "",
+  globalThis.rig = async (argv) => {
+    const key = withoutWorkspace(argv);
+    if (key in catalogAnswers) return { code: 0, stderr: "", stdout: catalogAnswers[key] };
     // rig prints this line ahead of the JSON outside a project.
-    stdout: `Project unbound: /m (configured missions root)\n${JSON.stringify(answers[argv.slice(1).join(" ")] ?? { items: [] })}`,
-  });
+    return { code: 0, stderr: "", stdout: `Project unbound: /m (configured missions root)\n${JSON.stringify(answers[key] ?? { items: [] })}` };
+  };
   const panel = { seq: {}, cache: {}, argv: () => ["rig"], person: () => null, stalePaths: async () => null, reread() {} };
   let done;
   const cx = { spawn: (run) => { done = run(cx); }, notify() {} };
@@ -79,8 +88,9 @@ test("a refresh lists every mission on the machine, including one with no slices
 
 test("the mission list still shows when the first load gets nothing else", async () => {
   globalThis.rig = async (argv) => {
-    const out = answers[argv.slice(1).join(" ")];
-    if (argv.slice(1).join(" ") !== "scope mission ls --json") return { code: 1, stdout: "", stderr: "daemon unreachable" };
+    const key = withoutWorkspace(argv), out = answers[key];
+    if (key in catalogAnswers) return { code: 0, stderr: "", stdout: catalogAnswers[key] };
+    if (key !== "scope mission ls --json") return { code: 1, stdout: "", stderr: "daemon unreachable" };
     return { code: 0, stderr: "", stdout: JSON.stringify(out) };
   };
   const panel = { seq: {}, cache: {}, argv: () => ["rig"], person: () => null, stalePaths: async () => null, reread() {} };
@@ -93,6 +103,29 @@ test("the mission list still shows when the first load gets nothing else", async
   assert.equal(data.loaded, true, "render() shows only the error when nothing loaded");
   assert.equal(data.missions.length, 3);
   assert.match(data.error, /daemon unreachable/);
+});
+
+test("when the catalog answers but every project read and the queue fail, nothing loads and nothing reads as empty", async () => {
+  globalThis.rig = async (argv) => {
+    const key = withoutWorkspace(argv);
+    if (key in catalogAnswers) return { code: 0, stderr: "", stdout: catalogAnswers[key] };
+    return { code: 1, stdout: "", stderr: "daemon unreachable" };
+  };
+  const panel = { seq: {}, cache: {}, argv: () => ["rig"], person: () => null, stalePaths: async () => null, reread() {} };
+  let done;
+  const cx = { spawn: (run) => { done = run(cx); }, notify() {} };
+  Missions.prototype.refresh.call(panel, cx);
+  await done;
+  const data = panel.cache.local;
+  assert.equal(data.loaded, false, "render() would otherwise say there is nothing on the machine");
+  assert.match(data.error, /only: .*daemon unreachable/);
+});
+
+test("an empty list never says nothing is there while a project read has failed", async () => {
+  const panel = Object.assign(Object.create(Missions.prototype), { team: false, key: () => "local" });
+  assert.equal(panel.emptyText({ loaded: true, error: null }, false, null, true), "No missions or open queue items on this machine");
+  assert.equal(panel.emptyText({ loaded: true, error: "alpha: exit 1" }, false, "local: alpha: exit 1", true), "local: alpha: exit 1");
+  assert.equal(panel.emptyText({ loaded: true, error: "alpha: exit 1" }, false, null, false), null);
 });
 
 const panelWith = (read) => Object.assign(Object.create(Missions.prototype), {
